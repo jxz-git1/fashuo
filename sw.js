@@ -1,5 +1,5 @@
 /* 法硕备考工作台：静态托管时的离线缓存（相对路径，放到子目录也能用） */
-const CACHE = 'fashuo-v4';
+const CACHE = 'fashuo-v5';
 const PRECACHE = ['./', './fashuo-workbench.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', function (e) {

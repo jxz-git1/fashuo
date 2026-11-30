@@ -294,6 +294,9 @@ html[data-theme="dark"] .srline,html[data-theme="dark"] .ptline{border-top-color
 .scrow:first-child{border-top:0}
 .scd{font-variant-numeric:tabular-nums;color:var(--ink2)}
 .scs{font-size:15px;color:var(--ink)}
+.qr-box{display:flex;justify-content:center;padding:8px}
+.qr-box canvas{width:240px;height:240px;border:1px solid var(--line2);border-radius:10px;background:#fff;image-rendering:pixelated}
+.qr-link{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.5;color:var(--ink2);word-break:break-all;background:var(--card2,#f8fafd);border:1px solid var(--line2);border-radius:10px;padding:8px 10px;max-height:88px;overflow:auto}
 @media (max-width: 640px){
   .scform{grid-template-columns:1fr 1fr}
   .scform .btn{grid-column:1/-1;height:40px}
@@ -1055,6 +1058,16 @@ function coerceState(raw) {
     s.meta.pdfDir = String(raw.meta.pdfDir || '').slice(0, 300);
     s.meta.pdfScanRecursive = !!raw.meta.pdfScanRecursive;
     s.meta.ocrLang = OCR_LANGS.some(function (l) { return l.id === String(raw.meta.ocrLang || ''); }) ? String(raw.meta.ocrLang) : 'chi_sim';
+    /* 同步相关配置必须落盘，否则刷新就丢（云同步 / 隧道地址） */
+    s.meta.helperUrl = String(raw.meta.helperUrl || '').trim().replace(/\/+$/, '');
+    const rc = raw.meta.cloud && typeof raw.meta.cloud === 'object' ? raw.meta.cloud : {};
+    const rurl = String(rc.url || '').trim().replace(/\/+$/, '');
+    const rkey = String(rc.key || '').trim();
+    s.meta.cloud = {
+      url: /^https?:\/\//.test(rurl) ? rurl : '',
+      key: rkey.slice(0, 400),
+      enabled: !!rc.enabled && /^https?:\/\//.test(rurl) && !!rkey
+    };
     const rm = raw.meta.reminder && typeof raw.meta.reminder === 'object' ? raw.meta.reminder : {};
     s.meta.reminder = {
       enabled: rm.enabled !== false,
@@ -1570,6 +1583,303 @@ async function syncBootstrap() {
     refreshSyncLabel();
   }
 }
+
+
+/* ---------- 同步配置二维码：本机生成，不联网、不依赖任何库 ---------- */
+/* 极简 QR 编码器：字节模式 + 纠错 M 级 + 版本 1-10（够放 200 字左右的配置链接） */
+const QR_SPEC = {
+  1:  { data: 16,  ec: 10, groups: [[1, 16]] },
+  2:  { data: 28,  ec: 16, groups: [[1, 28]] },
+  3:  { data: 44,  ec: 26, groups: [[1, 44]] },
+  4:  { data: 64,  ec: 18, groups: [[2, 32]] },
+  5:  { data: 86,  ec: 24, groups: [[2, 43]] },
+  6:  { data: 108, ec: 16, groups: [[4, 27]] },
+  7:  { data: 124, ec: 18, groups: [[4, 31]] },
+  8:  { data: 154, ec: 22, groups: [[2, 38], [2, 39]] },
+  9:  { data: 182, ec: 22, groups: [[3, 36], [2, 37]] },
+  10: { data: 216, ec: 26, groups: [[4, 43], [1, 44]] }
+};
+const QR_ALIGN = { 1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50] };
+let QR_EXP = null, QR_LOG = null;
+function qrInit() {
+  if (QR_EXP) return;
+  QR_EXP = new Uint8Array(512); QR_LOG = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i++) { QR_EXP[i] = x; QR_LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
+  for (let j = 255; j < 512; j++) QR_EXP[j] = QR_EXP[j - 255];
+}
+function qrMul(a, b) { return (a === 0 || b === 0) ? 0 : QR_EXP[QR_LOG[a] + QR_LOG[b]]; }
+function qrEcc(data, ecLen) {
+  let gen = [1];
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= qrMul(gen[j], QR_EXP[i]); }
+    gen = next;
+  }
+  let res = new Array(ecLen).fill(0);
+  for (let k = 0; k < data.length; k++) {
+    const f = data[k] ^ res[0];
+    res.shift(); res.push(0);
+    for (let m = 0; m < ecLen; m++) res[m] ^= qrMul(gen[m + 1], f);
+  }
+  return res;
+}
+function qrUtf8(str) {
+  if (typeof TextEncoder !== 'undefined') return Array.from(new TextEncoder().encode(str));
+  const out = [];
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  return out;
+}
+function qrCapacity(v) {
+  const s = QR_SPEC[v], lenBits = v < 10 ? 8 : 16;
+  return Math.floor((s.data * 8 - 4 - lenBits) / 8);
+}
+function qrCodewords(bytes, v) {
+  const spec = QR_SPEC[v], bits = [];
+  const push = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+  push(4, 4); push(bytes.length, v < 10 ? 8 : 16);
+  bytes.forEach(b => push(b, 8));
+  const cap = spec.data * 8;
+  for (let t = 0; t < Math.min(4, cap - bits.length); t++) bits.push(0);
+  while (bits.length % 8) bits.push(0);
+  const cw = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let b = 0; for (let k = 0; k < 8; k++) b = (b << 1) | bits[i + k];
+    cw.push(b);
+  }
+  const pad = [0xec, 0x11];
+  let pi = 0;
+  while (cw.length < spec.data) cw.push(pad[pi++ % 2]);
+  const blocks = [];
+  let pos = 0;
+  spec.groups.forEach(g => {
+    for (let n = 0; n < g[0]; n++) { const dat = cw.slice(pos, pos + g[1]); pos += g[1]; blocks.push({ dat, ecc: qrEcc(dat, spec.ec) }); }
+  });
+  const out = [];
+  let maxLen = 0;
+  blocks.forEach(b => { if (b.dat.length > maxLen) maxLen = b.dat.length; });
+  for (let c = 0; c < maxLen; c++) blocks.forEach(b => { if (c < b.dat.length) out.push(b.dat[c]); });
+  for (let e = 0; e < spec.ec; e++) blocks.forEach(b => out.push(b.ecc[e]));
+  return out;
+}
+function qrMatrixBase(v) {
+  const size = 17 + 4 * v;
+  const m = [], fn = [];
+  for (let r = 0; r < size; r++) { m.push(new Array(size).fill(0)); fn.push(new Array(size).fill(false)); }
+  const set = (r, c, val) => { if (r < 0 || c < 0 || r >= size || c >= size) return; m[r][c] = val; fn[r][c] = true; };
+  const finder = (r0, c0) => {
+    for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+      const rr = r0 + r, cc = c0 + c;
+      if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
+      const on = (r >= 0 && r <= 6 && (c === 0 || c === 6)) || (c >= 0 && c <= 6 && (r === 0 || r === 6)) || (r >= 2 && r <= 4 && c >= 2 && c <= 4);
+      set(rr, cc, on ? 1 : 0);
+    }
+  };
+  finder(0, 0); finder(0, size - 7); finder(size - 7, 0);
+  for (let i = 8; i < size - 8; i++) { set(6, i, i % 2 === 0 ? 1 : 0); set(i, 6, i % 2 === 0 ? 1 : 0); }
+  QR_ALIGN[v].forEach(r0 => QR_ALIGN[v].forEach(c0 => {
+    if ((r0 === 6 && c0 === 6) || (r0 === 6 && c0 === size - 7) || (r0 === size - 7 && c0 === 6)) return;
+    for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++) set(r0 + r, c0 + c, Math.max(Math.abs(r), Math.abs(c)) !== 1 ? 1 : 0);
+  }));
+  for (let k = 0; k < 9; k++) { if (!fn[8][k]) set(8, k, 0); if (!fn[k][8]) set(k, 8, 0); }
+  for (let k2 = 0; k2 < 8; k2++) { set(8, size - 1 - k2, 0); set(size - 1 - k2, 8, 0); }
+  set(size - 8, 8, 1);
+  if (v >= 7) for (let r2 = 0; r2 < 6; r2++) for (let c2 = 0; c2 < 3; c2++) { set(r2, size - 11 + c2, 0); set(size - 11 + c2, r2, 0); }
+  return { size, m, fn };
+}
+function qrPlace(base, cw) {
+  const { size, m, fn } = base;
+  let bit = 0;
+  const total = cw.length * 8;
+  const at = i => i < total ? (cw[i >> 3] >> (7 - (i & 7))) & 1 : 0;
+  let dir = -1, row = size - 1;
+  for (let col = size - 1; col > 0; col -= 2) {
+    if (col === 6) col--;
+    for (;;) {
+      for (let c = 0; c < 2; c++) {
+        const cc = col - c;
+        if (!fn[row][cc]) m[row][cc] = at(bit++);
+      }
+      row += dir;
+      if (row < 0 || row >= size) { row -= dir; dir = -dir; break; }
+    }
+  }
+}
+function qrMaskBit(id, r, c) {
+  switch (id) {
+    case 0: return (r + c) % 2 === 0;
+    case 1: return r % 2 === 0;
+    case 2: return c % 3 === 0;
+    case 3: return (r + c) % 3 === 0;
+    case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    case 5: return ((r * c) % 2 + (r * c) % 3) === 0;
+    case 6: return (((r * c) % 2 + (r * c) % 3) % 2) === 0;
+    default: return (((r + c) % 2 + (r * c) % 3) % 2) === 0;
+  }
+}
+function qrBch(value, poly, deg) {
+  let v = value << deg;
+  for (let i = 31; i >= deg; i--) if ((v >> i) & 1) v ^= poly << (i - deg);
+  return v;
+}
+function qrFormat(m, size, mask) {
+  const data = mask;                      /* M 级 = 00 */
+  const bits = ((data << 10) | qrBch(data, 0x537, 10)) ^ 0x5412;
+  const bit = i => (bits >> i) & 1;
+  const vert = [[0, 8], [1, 8], [2, 8], [3, 8], [4, 8], [5, 8], [7, 8], [8, 8], [8, 7], [8, 5], [8, 4], [8, 3], [8, 2], [8, 1], [8, 0]];
+  const horiz = [[8, size - 1], [8, size - 2], [8, size - 3], [8, size - 4], [8, size - 5], [8, size - 6], [8, size - 7],
+                 [size - 8, 8], [size - 7, 8], [size - 6, 8], [size - 5, 8], [size - 4, 8], [size - 3, 8], [size - 2, 8], [size - 1, 8]];
+  for (let i = 0; i < 15; i++) { m[vert[i][0]][vert[i][1]] = bit(i); m[horiz[i][0]][horiz[i][1]] = bit(i); }
+}
+function qrVersion(m, size, v) {
+  if (v < 7) return;
+  const bits = (v << 12) | qrBch(v, 0x1f25, 12);
+  for (let i = 0; i < 18; i++) {
+    const b = (bits >> i) & 1, r = Math.floor(i / 3), c = i % 3;
+    m[r][size - 11 + c] = b; m[size - 11 + c][r] = b;
+  }
+}
+function qrPenalty(m, size) {
+  let score = 0;
+  for (let r = 0; r < size; r++) {
+    let run = 1;
+    for (let c = 1; c < size; c++) { if (m[r][c] === m[r][c - 1]) run++; else { if (run >= 5) score += 3 + run - 5; run = 1; } }
+    if (run >= 5) score += 3 + run - 5;
+  }
+  for (let c = 0; c < size; c++) {
+    let run = 1;
+    for (let r = 1; r < size; r++) { if (m[r][c] === m[r - 1][c]) run++; else { if (run >= 5) score += 3 + run - 5; run = 1; } }
+    if (run >= 5) score += 3 + run - 5;
+  }
+  for (let r = 0; r < size - 1; r++) for (let c = 0; c < size - 1; c++) {
+    const v = m[r][c];
+    if (v === m[r][c + 1] && v === m[r + 1][c] && v === m[r + 1][c + 1]) score += 3;
+  }
+  const pat = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0], patRev = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1];
+  const match = (arr, r0, c0, horiz) => {
+    for (let i = 0; i < 11; i++) { const v = horiz ? m[r0][c0 + i] : m[r0 + i][c0]; if (v !== arr[i]) return false; }
+    return true;
+  };
+  for (let r = 0; r < size; r++) for (let c = 0; c <= size - 11; c++) if (match(pat, r, c, true) || match(patRev, r, c, true)) score += 40;
+  for (let c = 0; c < size; c++) for (let r = 0; r <= size - 11; r++) if (match(pat, r, c, false) || match(patRev, r, c, false)) score += 40;
+  let dark = 0;
+  for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (m[r][c]) dark++;
+  score += Math.floor(Math.abs(dark * 100 / (size * size) - 50) / 5) * 10;
+  return score;
+}
+function qrEncode(text) {
+  qrInit();
+  const bytes = qrUtf8(String(text));
+  let v = 0;
+  for (let k = 1; k <= 10; k++) if (qrCapacity(k) >= bytes.length) { v = k; break; }
+  if (!v) throw new Error('内容太长，无法生成二维码');
+  const cw = qrCodewords(bytes, v);
+  const base = qrMatrixBase(v);
+  qrPlace(base, cw);
+  let best = null;
+  for (let mask = 0; mask < 8; mask++) {
+    const size = base.size;
+    const m = base.m.map(row => row.slice());
+    for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (!base.fn[r][c] && qrMaskBit(mask, r, c)) m[r][c] ^= 1;
+    qrFormat(m, size, mask);
+    qrVersion(m, size, v);
+    const p = qrPenalty(m, size);
+    if (!best || p < best.p) best = { p, m, mask };
+  }
+  return { size: base.size, version: v, mask: best.mask, modules: best.m };
+}
+function b64urlEncode(str) {
+  return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64urlDecode(s) {
+  s = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  return decodeURIComponent(escape(atob(s)));
+}
+function cloudPayload() {
+  const c = cloudCfg();
+  /* 精简：去掉 https:// 前缀，用 | 分隔，二维码版本更小、更好扫 */
+  return b64urlEncode(String(c.url || '').replace(/^https?:\/\//, '') + '|' + c.key);
+}
+function cloudSyncLink() {
+  const base = location.origin === 'null' ? '' : (location.origin + location.pathname);
+  return (base || '') + '#c=' + cloudPayload();
+}
+function openCloudQrModal() {
+  const c = cloudCfg();
+  if (!c.url || !c.key) return toast('先在下面填好 Project URL 和 key，再生成二维码', 'warn');
+  const link = cloudSyncLink();
+  let qr;
+  try { qr = qrEncode(link); } catch (e) { return toast('生成失败：' + e.message, 'err'); }
+  openModal({
+    title: '同步配置二维码',
+    body:
+      '<div class="stack">' +
+        '<p class="help" style="margin:0">用另一台设备的相机 / 微信「扫一扫」扫这个码，会打开同一网址并自动填好云同步配置；也可以复制下面的链接发给那台设备。</p>' +
+        '<div class="qr-box"><canvas id="qrCanvas" width="' + (qr.size + 8) * 6 + '" height="' + (qr.size + 8) * 6 + '" style="width:240px;height:240px"></canvas></div>' +
+        '<div class="qr-link" id="qrLink">' + esc(link) + '</div>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+          '<button class="btn sm ghost" type="button" data-act="qr-copy">复制链接</button>' +
+          '<span class="small muted">二维码版本 v' + qr.version + ' · 内容 ' + link.length + ' 字符</span>' +
+        '</div>' +
+        '<p class="help" style="margin:0;color:var(--amber)">⚠️ 链接里包含 publishable key（本来就设计成可公开），但拿到链接的人能读写你的学习数据，别发到群里。扫完可回来删除或换 key。</p>' +
+      '</div>',
+    foot: '<button class="btn sm ghost" data-act="modal-close">关闭</button>',
+    onMount: function (body) {
+      const cv = body.querySelector('#qrCanvas');
+      drawQr(cv, qr);
+    }
+  });
+}
+function drawQr(cv, qr) {
+  if (!cv) return;
+  const scale = Math.max(2, Math.floor(cv.width / (qr.size + 8)));
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = '#111827';
+  const off = Math.floor((cv.width - qr.size * scale) / 2);
+  for (let r = 0; r < qr.size; r++) for (let c = 0; c < qr.size; c++) {
+    if (qr.modules[r][c]) ctx.fillRect(off + c * scale, off + r * scale, scale, scale);
+  }
+}
+/* 从 URL hash 导入配置：打开 #c=xxx 即自动启用云同步 */
+function applyCloudFromHash() {
+  const h = String(location.hash || '');
+  const i = h.indexOf('#c=');
+  if (i < 0) return false;
+  try {
+    const raw = b64urlDecode(h.slice(i + 3));
+    let url = '', key = '';
+    if (raw.trim().charAt(0) === '{') {
+      const obj = JSON.parse(raw);
+      url = String(obj && obj.u || '');
+      key = String(obj && obj.k || '');
+    } else {
+      const p = raw.split('|');
+      url = p[0];
+      key = p.slice(1).join('|');
+    }
+    url = String(url || '').trim().replace(/\/+$/, '');
+    if (url && !/^https?:\/\//.test(url)) url = 'https://' + url;
+    key = String(key || '').trim();
+    if (!/^https?:\/\//.test(url) || !key) return false;
+    state.meta.cloud = { url: url, key: key, enabled: true };
+    save(true);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { location.hash = ''; }
+    toast('已从二维码导入云同步配置', 'ok');
+    return true;
+  } catch (e) { return false; }
+}
+/* 已打开页面时扫到链接（只改 hash 不重载）也能生效 */
+window.addEventListener('hashchange', function () {
+  if (applyCloudFromHash()) { render(); refreshSyncLabel(); cloudSync(false); }
+});
 
 
 /* ---------- 云同步（Supabase 免费云）：不依赖电脑，WiFi / 流量都能用 ---------- */
@@ -3954,6 +4264,14 @@ document.addEventListener('click', function (e) {
     case 'cloud-now':
       saveSettings(true);
       cloudSync(true);
+      break;
+    case 'cloud-qr':
+      saveSettings(true);
+      openCloudQrModal();
+      break;
+    case 'qr-copy':
+      try { navigator.clipboard.writeText(cloudSyncLink()); toast('链接已复制，发到另一台设备打开即可', 'ok'); }
+      catch (e) { toast('复制失败，请长按下面的链接手动复制', 'warn'); }
       break;
     case 'theme-cycle':
       cycleTheme();
@@ -6969,6 +7287,7 @@ function openSettingsModal() {
         '<div class="row" style="gap:8px;flex-wrap:wrap">' +
           '<button class="btn sm ghost" type="button" data-act="cloud-test">测试连接</button>' +
           '<button class="btn sm ghost" type="button" data-act="cloud-now">立即同步</button>' +
+          '<button class="btn sm ghost" type="button" data-act="cloud-qr">生成同步二维码</button>' +
         '</div>' +
         '<p class="help" style="margin:0">填好 URL 与 key（只保存在本机，不会同步给别人）并勾选启用 → 保存 → 状态点应变成「☁ 已同步」。数据先写本机，联网时自动推/拉；断网照常打卡，联网后补传。</p>' +
         '<div class="row between" style="margin-top:10px;gap:8px;flex-wrap:wrap">' +
@@ -7420,6 +7739,7 @@ function registerSw() {
 function boot() {
   state = loadState();
   if (!state.ui.tab || !TAB_LABEL[state.ui.tab]) state.ui.tab = 'overview';
+  applyCloudFromHash();   /* 扫码链接：#c=xxx → 自动启用云同步 */
   if (state.points && !state.points.savedAt) settlePoints();  /* 首次迁移：把既有完成记录结算一次 */
   injectPwaMeta();
   registerSw();
