@@ -253,7 +253,7 @@ input[type=file]{
 .srline .bar{flex:1;min-width:70px}
 .sr-pct{flex:0 0 40px;text-align:right}
 .day-done{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;padding-top:9px;border-top:1px dashed var(--line2)}
-.ptline{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:12.5px;border-top:1px solid var(--line2)}
+.ptline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;font-size:12.5px;border-top:1px solid var(--line2)}
 .pt-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:#fff;color:var(--ink2);
   border-radius:999px;padding:5px 10px;font-size:12.5px;cursor:pointer;white-space:nowrap;font-family:inherit}
 .pt-chip b{color:var(--ink);font-variant-numeric:tabular-nums}
@@ -361,7 +361,7 @@ html[data-theme="dark"] .srline,html[data-theme="dark"] .ptline{border-top-color
 .tbl tr:last-child td{border-bottom:0}
 .tbl tr.behind td{background:linear-gradient(90deg,#fdf0f0,#fff);}
 .tbl tr.today td{background:#f6f9ff}
-.tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+.tbl-wrap{overflow-x:auto;max-width:100%;min-width:0;border:1px solid var(--line);border-radius:12px}
 
 .qitem{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#fff}
 .qitem + .qitem{margin-top:8px}
@@ -814,7 +814,7 @@ function coursesByOrd() {
     return x - y;
   });
 }
-/* 复习轮数：允许 0（= 不排复习），上限 6。
+/* 复习轮数：允许 0（= 不排该科轮次），上限 6。
    传 subject 时优先取该科目手动设置，未设置回落到全局默认值。 */
 function planRounds(subject) {
   const def = Number(state.plan && state.plan.reviewRounds);
@@ -905,7 +905,7 @@ function defaultState() {
     pdfProg: {},
     restDays: {},
     realPlan: { ids: [], confirmedAt: 0 },
-    plan: { examDate: '', dailyMinutes: 120, sectionMinutes: 25, reviewRounds: 3, subjectRounds: {}, fallbackMinutes: 45, crossSubject: false },
+    plan: { examDate: '', sectionMinutes: 25, reviewRounds: 3, subjectRounds: {}, fallbackMinutes: 45, crossSubject: false },
     points: { total: 0, log: {}, savedAt: 0, redeem: { spent: 0, log: {}, rules: { ratio: 0.2, dailyMax: 20, refundable: true } } },
     daily: {},
     pinned: {},
@@ -988,11 +988,10 @@ function coerceState(raw) {
   }
   if (raw.plan && typeof raw.plan === 'object') {
     s.plan.examDate = typeof raw.plan.examDate === 'string' ? raw.plan.examDate : '';
-    s.plan.dailyMinutes = Number(raw.plan.dailyMinutes) > 0 ? Number(raw.plan.dailyMinutes) : 120;
     s.plan.sectionMinutes = Number(raw.plan.sectionMinutes) > 0 ? Number(raw.plan.sectionMinutes) : 25;
     const rr = Number(raw.plan.reviewRounds);
     s.plan.reviewRounds = rr >= 0 && rr <= 6 ? Math.round(rr) : 3;
-    /* 每科复习轮次：只保留对象里合法科目名 + 0–6 整数，其它键丢弃，避免脏数据撑爆状态 */
+    /* 每科学习轮次：只保留对象里合法科目名 + 0–6 整数，其它键丢弃，避免脏数据撑爆状态 */
     s.plan.subjectRounds = {};
     if (raw.plan.subjectRounds && typeof raw.plan.subjectRounds === 'object') {
       Object.keys(raw.plan.subjectRounds).forEach(function (k) {
@@ -1253,7 +1252,7 @@ function planData(p) {
   if (p && p.subjectRounds && typeof p.subjectRounds === 'object') {
     Object.keys(p.subjectRounds).forEach(function (k) { sr[k] = planRoundsFor(p, k); });
   }
-  return { examDate: p.examDate || '', dailyMinutes: Number(p.dailyMinutes) || 0, sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, subjectRounds: sr, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject };
+  return { examDate: p.examDate || '', sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, subjectRounds: sr, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject };
 }
 /* 纯函数版（不读 state），供 planData 序列化用 */
 function planRoundsFor(plan, subject) {
@@ -2239,7 +2238,7 @@ function roundGate(subject) {
     ? Math.max(1, state.courses.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0) || planRounds())
     : Math.max(1, planRounds(subject));
   const empty = { rounds: rounds, round: 0, remaining: 0, allowed: 0, doneCourses: 0, lockedRounds: rounds, note: '' };
-  if (!scoped.length) return Object.assign({}, empty, { note: '先标记课程「已完成」，复习轮次才会开始' });
+  if (!scoped.length) return Object.assign({}, empty, { note: '先标记课程「已完成」，学习轮次才会开始' });
   const reviewedOf = function (c) { return Math.max(0, Number(c.reviewed) || 0); };
   let round = rounds;
   for (let r = 1; r <= rounds; r++) {
@@ -2273,7 +2272,7 @@ function taskList() {
   const learn = ordered.filter(function (c) { return !c.done; })
     .map(function (c) { return { cid: c.id, subject: c.subject, kind: 'learn', round: 0, ord: Number(c.ord) || 0 }; });
   const review = [];
-  /* 每科轮次独立：按科目取 planRounds(subject)，0 = 该科不排复习 */
+  /* 每科轮次独立：按科目取 planRounds(subject)，0 = 该科不排该科轮次 */
   const maxRounds = ordered.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0);
   for (let r = 1; r <= maxRounds; r++) {
     ordered.forEach(function (c) {
@@ -2311,7 +2310,7 @@ function interleaveBySubject(tasks) {
   }
   return out;
 }
-/* 排课顺序（默认）：严格按课程录入顺序——先全部学习任务，再第 1 轮复习、第 2 轮…
+/* 排课顺序（默认）：严格按课程录入顺序——先全部学习任务，再第 1 轮学习、第 2 轮…
    若 state.plan.crossSubject 打开，则在每一段内部按科目交替（会打乱顺序）。 */
 function planQueue() {
   const t = taskList();
@@ -2551,7 +2550,6 @@ function planInfo() {
   const usableDays = daysLeft === null ? null : Math.max(1, daysLeft);
   const pendingTasks = queue.length;
   const quota = (usableDays && usableDays > 0) ? Math.ceil(pendingTasks / usableDays) : pendingTasks;
-  const capacity = Math.max(1, Math.floor(state.plan.dailyMinutes / state.plan.sectionMinutes));
   const todayDone = tasksDoneOn(today);
   const fallbackMin = clamp(Math.round(Number(state.plan.fallbackMinutes) || 45), 10, 180);
   const nextTasks = queue.slice(0, Math.min(quota || 0, 30));
@@ -2574,7 +2572,6 @@ function planInfo() {
     noRounds: reviewTotal === 0,
     reviewTotal: reviewTotal,
     rounds: rounds, perSubject: perSubject,
-    capacity: capacity, dailyMinutes: state.plan.dailyMinutes,
     sectionMinutes: state.plan.sectionMinutes,
     todayDone: todayDone,
     behindToday: Math.max(0, quota - todayDone),
@@ -2586,7 +2583,7 @@ function planInfo() {
     gate: roundGate()
   };
 }
-/* 按科目分队列：学习任务（按 ord）在前，随后第 1..R 轮复习（R 为该科轮次） */
+/* 按科目分队列：学习任务（按 ord）在前，随后第 1..R 轮学习（R 为该科轮次） */
 function subjectQueues() {
   const bySub = new Map();
   coursesByOrd().forEach(function (c) {
@@ -2622,7 +2619,9 @@ function scheduleRows(info) {
   const fb = info.fallbackMinutes;
   let remaining = 0;
   queues.forEach(function (arr) { remaining += arr.length; });
-  for (let i = 0; i < 30; i++) {
+  /* 排课跨度：从今天到考试前一天（最多 400 天，避免极端数据卡死） */
+  const maxDays = Math.min(400, Math.max(1, Number(info.daysLeft) || 1));
+  for (let i = 0; i < maxDays; i++) {
     const d = addDays(today, i);
     const left = diffDays(d, info.exam);
     if (left <= 0) break;
@@ -2853,11 +2852,11 @@ function reviewRoundsOverview() {
       '<div class="bar thin ' + (x.ok >= x.total ? 'green' : '') + '"><i style="width:' + x.pct + '%"></i></div>' +
       '<span class="rvpct">' + x.ok + '/' + x.total + '</span></div>';
   }).join('');
-  return '<div class="card"><div class="section-title"><h2>复习轮次</h2><span class="spacer"></span>' +
-      '<span class="small muted">共 ' + info.rounds + ' 轮 · 可在「计划」里调整</span>' +
-      '<button class="btn sm ghost" data-act="tab" data-tab="review">去复习 →</button></div>' +
+  return '<div class="card"><div class="section-title"><h2>学习轮次</h2><span class="spacer"></span>' +
+      '<span class="small muted">共 ' + info.rounds + ' 轮 · 可在「课程」页调整</span>' +
+      '<button class="btn sm ghost" data-act="tab" data-tab="review">去完成轮次 →</button></div>' +
     bars +
-    '<p class="help" style="margin-top:8px">当前进行到第 ' + info.current + ' 轮，本轮还有 ' + info.pending.length + ' 节待复习' +
+    '<p class="help" style="margin-top:8px">当前进行到第 ' + info.current + ' 轮，本轮还有 ' + info.pending.length + ' 节待完成' +
       (gate.note ? '（' + esc(gate.note) + '）' : '') + '；严格逐轮，后一轮需前一轮全部完成才解锁。</p></div>';
 }
 /* 总览：分科目当前轮次 */
@@ -2876,7 +2875,7 @@ function subjectRoundsCard() {
   }).join('');
   return '<div class="card"><div class="section-title"><h2>分科目轮次</h2><span class="spacer"></span>' +
       '<span class="small muted">共 ' + sr.rounds + ' 轮 · 按各科课程完成情况统计</span>' +
-      '<button class="btn sm ghost" data-act="tab" data-tab="review">去复习 →</button></div>' +
+      '<button class="btn sm ghost" data-act="tab" data-tab="review">去完成轮次 →</button></div>' +
     rows + '</div>';
 }
 /* 总览：打卡积分（按天课表完成情况结算） */
@@ -2917,7 +2916,7 @@ function pointsCard() {  const p = pointsInfo();
       '<div class="stat"><span class="k">今天得分</span><span class="v">' + p.todayPts.toFixed(1) + ' 分</span><span class="s">今日完成 ' + p.todayDone + ' 项</span></div>' +
       '<div class="stat"><span class="k">待结算</span><span class="v">' + p.pending + ' 项</span><span class="s">还没完成的课表任务</span></div>' +
     '</div>' + list +
-    '<p class="help" style="margin-top:8px">计分：按时 1 分、超前 2 分；逾期第 1 天 0.8 分，前 3 天每天再 −0.1（0.8 / 0.7 / 0.6）；拖过 3 天后每天再 −0.3（第 4 天 0.3 分、第 5 天 0 分），最低 0 分。按「计划日 → 实际首次完成日」结算，<b>结算当刻即写入积分快照</b>，之后改计划或改复习轮次都不会改动已结算的历史积分（顶栏与计划页显示同一份快照）。</p>' +
+    '<p class="help" style="margin-top:8px">计分：按时 1 分、超前 2 分；逾期第 1 天 0.8 分，前 3 天每天再 −0.1（0.8 / 0.7 / 0.6）；拖过 3 天后每天再 −0.3（第 4 天 0.3 分、第 5 天 0 分），最低 0 分。按「计划日 → 实际首次完成日」结算，<b>结算当刻即写入积分快照</b>，之后改计划或改学习轮次都不会改动已结算的历史积分（顶栏与计划页显示同一份快照）。</p>' +
     '<p class="help" style="margin-top:6px">连续打卡 <b>' + checkinStreak() + '</b> 天：完成任务或有休息日（含补打卡）都算打卡，休息日不打断连续。</p></div>';
 }
 function viewOverview() {
@@ -3032,7 +3031,7 @@ function lessonRow(c) {
   const gate = roundGate(c.subject);
   const nextLocked = c.done && doneRounds < rounds && (doneRounds + 1) > gate.allowed;
   const reviewBadge = (rounds > 0 && doneRounds)
-    ? '<span class="badge ' + (doneRounds >= rounds ? 'green' : 'amber') + '">第 ' + doneRounds + ' 轮已完成</span> <span class="badge">复习 ' + doneRounds + '/' + rounds + '</span>'
+    ? '<span class="badge ' + (doneRounds >= rounds ? 'green' : 'amber') + '">第 ' + doneRounds + ' 轮已完成</span> <span class="badge">学习 ' + doneRounds + '/' + rounds + '</span>'
     : '';
   const lockBadge = '';
   return '<div class="lesson ' + (c.done ? 'done' : '') + '">' +
@@ -3042,7 +3041,7 @@ function lessonRow(c) {
       '<div class="o">原始：' + esc(c.original) + (meta.length ? '　' + meta.join(' ') : '') + '</div>' +
     '</div>' +
     '<div class="acts">' +
-      (c.done && doneRounds < rounds ? '<button class="btn sm" data-act="review-course" data-id="' + c.id + '"' + (nextLocked ? ' title="' + esc(gate.note) + '"' : '') + '>' + (nextLocked ? '复习（未解锁）' : '复习 +1') + '</button>' : '') +
+      (c.done && doneRounds < rounds ? '<button class="btn sm" data-act="review-course" data-id="' + c.id + '"' + (nextLocked ? ' title="' + esc(gate.note) + '"' : '') + '>' + (nextLocked ? '学习（未解锁）' : '学习 +1') + '</button>' : '') +
       '<button class="btn sm ghost" data-act="done" data-id="' + c.id + '">' + (c.done ? '取消完成' : '标记完成') + '</button>' +
       '<button class="btn sm ghost" data-act="rename" data-id="' + c.id + '">改名</button>' +
       '<button class="btn sm danger" data-act="del-course" data-id="' + c.id + '">删除</button>' +
@@ -3096,6 +3095,27 @@ function viewCourses() {
     });
   }
 
+  const plan0 = planInfo();
+  const roundsCard =
+    '<form class="card" data-form="rounds"><div class="section-title"><h2>学习轮次</h2>' +
+      '<span class="badge">每科可单独设置</span><span class="spacer"></span>' +
+      '<button class="btn primary" type="submit">保存学习轮次</button></div>' +
+      '<div class="form-grid">' +
+        '<label class="field">默认学习轮次（未单独设置的科目用它；0 = 该科不排轮次）' +
+          '<input type="number" id="rndDefault" min="0" max="6" step="1" value="' + planRounds() + '"></label>' +
+        '<label class="field">时长未知时按（分钟，仅用于估算不算限制）' +
+          '<input type="number" id="rndFallback" min="10" max="180" step="5" value="' + plan0.fallbackMinutes + '"></label>' +
+      '</div>' +
+      (plan0.perSubject.length
+        ? '<div class="form-grid" style="margin-top:8px">' + plan0.perSubject.map(function (x) {
+            const has = state.plan.subjectRounds && state.plan.subjectRounds[x.subject] !== undefined;
+            return '<label class="field">' + esc(x.subject) + '（' + x.courses + ' 门）' +
+              '<input type="number" data-subj-rounds="' + esc(x.subject) + '" min="0" max="6" step="1" placeholder="默认 ' + planRounds() + '" value="' + (has ? x.rounds : '') + '"></label>';
+          }).join('') + '</div>'
+        : '<p class="help" style="margin-top:8px">先录入课程，这里会按科目列出输入框。</p>') +
+      '<p class="help">排课只依据：<b>考试日期</b>（计划页）、<b>学习轮次</b>（这里）、<b>课程总数</b>。轮次 0–6，0 = 该科不排轮次。</p>' +
+    '</form>';
+
   return '<div class="grid">' +
     '<div class="card"><div class="section-title">' +
       '<h2>课程管理</h2>' +
@@ -3110,7 +3130,9 @@ function viewCourses() {
     '</div>' +
     '<p class="help" style="margin-bottom:10px">课程树默认折叠；点击科目名展开，点 📌 可固定展开（折叠全部时不受影响）。每门课可修改显示名称，原始名称锁定不可改；点科目或章右侧的 ✕ 可整组删除。</p>' +
     '<div class="tree">' + treeHTML + '</div>' +
-    '</div></div>';
+    '</div>' +
+    roundsCard +
+    '</div>';
 }
 
 /* ---------- 课程批量删除 ---------- */
@@ -3356,7 +3378,7 @@ function questionItem(kind, q) {
     '<details style="margin-top:6px"><summary class="small muted" style="cursor:pointer">查看答案</summary>' +
       '<div class="ansline">' + esc(q.answer || '（未填写答案）') + '</div></details>' +
     '<div class="acts">' +
-      '<button class="btn sm primary" data-act="real-review" data-kind="' + kind + '" data-id="' + q.id + '">复习 +1</button>' +
+      '<button class="btn sm primary" data-act="real-review" data-kind="' + kind + '" data-id="' + q.id + '">学习 +1</button>' +
       '<label class="row small muted" style="gap:4px">计划次数' +
         '<input class="num-in" type="number" min="1" max="50" step="1" value="' + target + '" data-review-target data-kind="' + kind + '" data-id="' + q.id + '" style="width:62px"></label>' +
       '<button class="btn sm ghost" data-act="edit-q" data-kind="' + kind + '" data-id="' + q.id + '">编辑</button>' +
@@ -3692,8 +3714,8 @@ function completeCourseRound(c, round) {
   const rounds = planRounds(c.subject);
   const cur = Number(c.reviewed) || 0;
   if (!c.done) { toast('先标记「已完成」再复习', 'warn'); return false; }
-  if (rounds === 0) { toast('「' + (c.subject || '未分类') + '」的复习轮次设为 0，不排复习', 'warn'); return false; }
-  if (cur >= rounds) { toast('这门课已完成 ' + rounds + ' 轮复习'); return false; }
+  if (rounds === 0) { toast('「' + (c.subject || '未分类') + '」的学习轮次设为 0，不排该科轮次', 'warn'); return false; }
+  if (cur >= rounds) { toast('这门课已完成 ' + rounds + ' 轮学习'); return false; }
   const want = Math.min(rounds, Math.max(cur + 1, Number(round) || cur + 1));
   const gate = roundGate(c.subject);
   if (want > gate.allowed) { toast('第 ' + want + ' 轮还没解锁：' + gate.note, 'warn'); return false; }
@@ -3702,7 +3724,7 @@ function completeCourseRound(c, round) {
   c.reviewLog.push(todayStr());
   settlePoints();
   save();
-  toast('已完成第 ' + want + ' 轮复习：' + c.name, 'ok');
+  toast('已完成第 ' + want + ' 轮学习：' + c.name, 'ok');
   return true;
 }
 function dayCards(rows) {
@@ -3715,7 +3737,7 @@ function dayCards(rows) {
     const body = r.tasks.length ? r.tasks.map(function (t) {
       const on = taskDone(t);
       const isLearn = t.kind === 'learn';
-      const kindTxt = isLearn ? '听课' : ('复习 第 ' + t.round + ' 轮');
+      const kindTxt = isLearn ? '听课' : ('学习 第 ' + t.round + ' 轮');
       const sub = [t.chapter, t.section].filter(Boolean).join(' · ');
       return '<label class="task-row' + (on ? ' checked' : '') + '">' +
         '<input type="checkbox" data-check="' + (isLearn ? 'learn' : 'review') + '" data-id="' + esc(t.id) + '"' +
@@ -3734,7 +3756,7 @@ function dayCards(rows) {
       (finished.length
         ? '<span class="small muted">当天完成：</span>' + finished.map(function (x) {
             return '<span class="badge ' + (x.kind === 'learn' ? 'green' : 'amber') + '">' + esc(x.name) +
-              (x.kind === 'learn' ? ' · 听课' : ' · 第 ' + x.round + ' 轮复习') + '</span>';
+              (x.kind === 'learn' ? ' · 听课' : ' · 第 ' + x.round + ' 轮学习') + '</span>';
           }).join(' ')
         : (doneCount > 0
             ? '<span class="small muted">当天完成 ' + doneCount + ' 项（较早记录未保存课程名）</span>'
@@ -3793,35 +3815,31 @@ function viewPlan() {
   const sk = subjectStreakInfo(rows);
   const rec = recommendToday();
   const today = todayStr();
-  const feasible = plan.estMinutes <= plan.dailyMinutes;
   let statusCard;
   if (!state.courses.length) {
     statusCard = '<div class="warnbox">还没有课程。先到「课程」页按顺序录入课程（多条链接会按粘贴的先后顺序排课），再回来设置考试日期。</div>';
   } else if (!plan.exam) {
-    statusCard = '<div class="warnbox">还没有设置考试日期。填写日期后会按「剩余任务 ÷ 剩余天数」自动生成每日任务量（含复习轮次），保证在考试前完成。</div>';
+    statusCard = '<div class="warnbox">还没有设置考试日期。填写日期后会按「剩余任务 ÷ 剩余天数」自动生成每日任务量（含学习轮次），保证在考试前完成。</div>';
   } else if (plan.daysLeft !== null && plan.daysLeft <= 0) {
     statusCard = '<div class="errbox">考试日期已到或已过（剩余 0 天），无法排课。请把考试日期改成未来的日期。</div>';
-  } else if (plan.rounds === 0) {
-    statusCard = '<div class="warnbox">复习轮数设为 <b>0</b>：只排学习任务，不生成复习任务。需要复习时把轮数改成 1 或更多。</div>';
-  } else if (!feasible) {
-    statusCard = '<div class="warnbox">今天这 ' + plan.quota + ' 项约需 <b>' + plan.estMinutes + ' 分钟</b>，超过你设置的每日 ' + plan.dailyMinutes +
-      ' 分钟。<b>不影响排课</b>（没有任何「每日最少复习时间」的硬限制），只是会比较赶：可以缩短单节时长、或把考试日期往后调。</div>';
+  } else if (plan.rounds === 0 && plan.noRounds) {
+    statusCard = '<div class="warnbox">所有科目的学习轮次都是 <b>0</b>：只会排学习任务，不生成轮次任务。需要多轮学习时到「课程」页把轮次改成 1 或更多。</div>';
   } else {
-    statusCard = '<div class="okbox">当前节奏可行：每天约 ' + plan.quota + ' 项，预计 ' + plan.estMinutes + ' 分钟。' +
-      '总量 = 学习 ' + plan.learnTasks + ' 项 + 复习 ' + plan.reviewTasks + ' 项（' + plan.rounds + ' 轮 × ' + state.courses.length + ' 门）。' +
+    statusCard = '<div class="okbox">按「考试日期 + 学习轮次 + 课程总数」排课：每天约 ' + plan.quota + ' 项。' +
+      '待排 = 学习 ' + plan.learnTasks + ' 项 + 轮次任务 ' + plan.reviewTasks + ' 项（' + plan.perSubject.filter(function (x) { return x.total > 0; }).map(function (x) { return x.subject + ' ' + x.rounds + ' 轮'; }).join(' + ') + '）。' +
       (plan.singleSubjectDay && plan.quota >= 2 ? '（今天内容集中在同一科目，按你的确认允许「单科日」。）' : '') +
       (sk.sameStreakDays ? ' 另：有 ' + sk.sameStreakDays + ' 天与前一天同科（最长连续 ' + sk.maxStreak + ' 天），已按严格口径计入单科日。' : '') + '</div>';
   }
 
   const lastTaskRow = rows.filter(function (r) { return r.tasks.length; }).slice(-1)[0];
   const reviewSummary = (state.courses.length && plan.exam && !plan.expired)
-    ? '<p class="help" style="margin-top:8px">排课口径：复习总量 = <b>' +
+    ? '<p class="help" style="margin-top:8px">排课口径：学习总量 = <b>' +
       plan.perSubject.filter(function (x) { return x.total > 0; }).map(function (x) { return x.subject + ' ' + x.rounds + ' 轮 × ' + x.courses + ' 门'; }).join(' + ') +
       ' = ' + plan.reviewTotal + ' 项</b>' +
-      '（已复习 ' + Math.max(0, plan.reviewTotal - plan.reviewTasks) + ' 项，剩余 ' + plan.reviewTasks + ' 项），加上待学习 ' + plan.learnTasks + ' 项，共 ' + plan.pendingTasks + ' 项待排；' +
+      '（已学 ' + Math.max(0, plan.reviewTotal - plan.reviewTasks) + ' 项，剩余 ' + plan.reviewTasks + ' 项），加上待学习 ' + plan.learnTasks + ' 项，共 ' + plan.pendingTasks + ' 项待排；' +
       '在「今天 → 考试前一天」的 ' + Math.max(0, plan.daysLeft || 0) + ' 天里均摊，每天 ' + plan.quota + ' 项，<b>每天最多排 2 个科目</b>。' +
       (lastTaskRow ? '按此推进，最后一批安排在 <b>' + fmtDateCN(lastTaskRow.date) + '</b>，' + (plan.exam ? '早于/等于考试日 ' + fmtDateCN(plan.exam) + '。' : '') : '') +
-      '没有设置任何「每日最少复习时长」限制。</p>'
+      '</p>'
     : '';
 
   const pt = pointsInfo();
@@ -3856,11 +3874,11 @@ function viewPlan() {
   });
   const tableHTML = rows.length
     ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>日期</th><th>星期</th><th>计划</th><th>实际</th><th>预计时长</th><th>科目</th><th>推荐真题</th><th>状态</th></tr></thead><tbody>' + rowsHTML + '</tbody></table></div>' +
-      '<p class="help" style="margin-top:8px">「计划/实际」按任务计：看一节视频 = 1 项，完成一轮复习 = 1 项。时长未知的课程按兜底 ' + plan.fallbackMinutes + ' 分钟估算（课程页点「分钟」可改）。' +
+      '<p class="help" style="margin-top:8px">「计划/实际」按任务计：看一节视频 = 1 项，完成一轮学习 = 1 项。时长未知的课程按兜底 ' + plan.fallbackMinutes + ' 分钟估算（课程页点「分钟」可改）。' +
         '单科日判定：当天只有 1 个科目，或与前一天同为这一科目（连续同科），都按单科日计入。</p>'
     : (plan.exam && plan.daysLeft !== null && plan.daysLeft <= 0
       ? '<div class="errbox">考试日期已到或已过，课表不再生成。请把考试日期更新为下一场考试。</div>'
-      : '<div class="empty"><span class="em">🗓️</span><h3>暂无课表</h3><p>先在上方填写考试日期，课表会按剩余任务（含复习轮次）自动排到考前。</p></div>');
+      : '<div class="empty"><span class="em">🗓️</span><h3>暂无课表</h3><p>先在上方填写考试日期，课表会按剩余任务（含学习轮次）自动排到考前。</p></div>');
 
   const recDetail = rec.detail.length
     ? '<div class="stack" style="margin-top:10px">' + rec.detail.slice(0, 8).map(function (d) {
@@ -3871,40 +3889,26 @@ function viewPlan() {
 
   const gate = plan.gate;
   const gateLine = gate.doneCourses
-    ? ('<div class="small muted" style="margin-top:6px">复习门禁：第 ' + gate.round + ' 轮进行中' +
+    ? ('<div class="small muted" style="margin-top:6px">学习轮次门禁：第 ' + gate.round + ' 轮进行中' +
       (gate.remaining ? '，还差 ' + gate.remaining + ' 节' : '') +
       (gate.allowed < gate.rounds ? '；第 ' + (gate.allowed + 1) + ' 轮在上一轮完成前保持锁定' : '') + '。</div>')
     : '';
 
   return '<div class="grid">' +
     '<form class="card" data-form="plan">' +
-      '<div class="section-title"><h2>考试与每日计划</h2></div>' +
+      '<div class="section-title"><h2>考试日期</h2></div>' +
       '<div class="form-grid">' +
         '<label class="field">考试日期<input type="date" id="planExam" value="' + esc(state.plan.examDate) + '"></label>' +
-        '<label class="field">每日可用学习时间（分钟）<input type="number" id="planDaily" min="10" step="10" value="' + state.plan.dailyMinutes + '"></label>' +
-        '<label class="field">每节课预估时长（分钟）<input type="number" id="planSection" min="5" step="5" value="' + state.plan.sectionMinutes + '"></label>' +
-        '<label class="field">默认复习轮次（未单独设置的科目用它；0 = 不排复习）<input type="number" id="planRounds" min="0" max="6" step="1" value="' + planRounds() + '"></label>' +
-        '<div class="field full"><span class="small muted">各科目复习轮次（0–6，0 = 该科不排复习；留空则用上面的默认值）</span>' +
-          (plan.perSubject.length
-            ? '<div class="form-grid" style="margin-top:6px">' + plan.perSubject.map(function (x) {
-                const has = state.plan.subjectRounds && state.plan.subjectRounds[x.subject] !== undefined;
-                return '<label class="field">' + esc(x.subject) + '（' + x.courses + ' 门）' +
-                  '<input type="number" data-subj-rounds="' + esc(x.subject) + '" min="0" max="6" step="1" placeholder="默认 ' + planRounds() + '" value="' + (has ? x.rounds : '') + '"></label>';
-              }).join('') + '</div>'
-            : '<p class="help" style="margin:4px 0 0">先在「课程」页录入课程，这里才会出现科目。</p>') +
-        '</div>' +
-        '<label class="field">时长未知时按（分钟）<input type="number" id="planFallback" min="10" max="180" step="5" value="' + plan.fallbackMinutes + '"></label>' +
-        '<label class="row small" style="gap:6px;align-items:center;margin-top:4px"><input type="checkbox" id="planCross"' + (state.plan.crossSubject ? ' checked' : '') + '> 科目交替排课（默认关闭：严格按课程录入顺序排）</label>' +
-        '<div class="field" style="justify-content:flex-end"><button class="btn primary" type="submit">保存计划</button></div>' +
+        '<div class="field" style="justify-content:flex-end"><button class="btn primary" type="submit">保存考试日期</button></div>' +
       '</div>' +
-      '<p class="help">时长取值顺序：B 站分P时长 → 手动填写 → 未知按上面兜底值估算（课程页显示「估算」可随时改）。</p>' +
+      '<p class="help">排课只依据三项：<b>考试日期</b>、<b>各科目学习轮次</b>（在「课程」页设置）、<b>课程总数</b>。</p>' +
       gateLine +
     '</form>' +
     '<div class="card"><div class="section-title"><h2>节奏评估</h2></div>' +
       '<div class="grid cols-4" style="margin-bottom:12px">' +
-        '<div class="stat"><span class="k">剩余任务</span><span class="v">' + plan.pendingTasks + ' 项</span><span class="s">学习 ' + plan.learnTasks + ' · 复习 ' + plan.reviewTasks + '</span></div>' +
+        '<div class="stat"><span class="k">剩余任务</span><span class="v">' + plan.pendingTasks + ' 项</span><span class="s">学习 ' + plan.learnTasks + ' · 轮次 ' + plan.reviewTasks + '</span></div>' +
         '<div class="stat"><span class="k">剩余天数</span><span class="v">' + (plan.daysLeft === null ? '—' : Math.max(0, plan.daysLeft) + ' 天') + '</span><span class="s">' + (plan.exam ? esc(plan.exam) + ' 考试' : '未设置') + '</span></div>' +
-        '<div class="stat"><span class="k">每日需完成</span><span class="v">' + plan.quota + ' 项</span><span class="s">约 ' + plan.estMinutes + ' 分钟</span></div>' +
+        '<div class="stat"><span class="k">每日需完成</span><span class="v">' + plan.quota + ' 项</span><span class="s">由考试日期与总任务数决定</span></div>' +
         '<div class="stat"><span class="k">今日已完成</span><span class="v">' + plan.todayDone + ' 项</span><span class="s">' + (plan.behindToday ? '还差 ' + plan.behindToday + ' 项' : '已达成今日目标') + '</span></div>' +
       '</div>' + statusCard + reviewSummary + pointsLine +
     '</div>' +
@@ -3912,8 +3916,8 @@ function viewPlan() {
     '<div class="card"><div class="section-title"><h2>按天打卡</h2><span class="spacer"></span>' +
       '<span class="small muted">勾选即同步到「课程」页的轮次</span></div>' +
       (rows.length ? dayCards(rows) +
-        '<p class="help" style="margin-top:10px">勾选「听课」= 把这节标记为已完成；勾选「复习 第 N 轮」= 该课完成第 N 轮复习（课程页会显示「第 N 轮已完成」）。' +
-        '轮次按「严格逐轮」：上一轮没全部完成时，下一轮不可勾选。取消完成会回退当天的完成计数，复习轮次不可撤销。</p>'
+        '<p class="help" style="margin-top:10px">勾选「听课」= 把这节标记为已完成；勾选「学习 第 N 轮」= 该课完成第 N 轮学习（课程页会显示「第 N 轮已完成」）。' +
+        '轮次按「严格逐轮」：上一轮没全部完成时，下一轮不可勾选。取消完成会回退当天的完成计数，学习轮次不可撤销。</p>'
         : '<div class="empty"><span class="em">📅</span><h3>还没有可打卡的日程</h3><p>先设置考试日期并导入课程，这里会按天列出课程名称与内容。</p></div>') +
     '</div>' +
     reminderCard() +
@@ -3993,13 +3997,13 @@ function reviewInfo() {
 function reviewRoundsCard() {
   const info = reviewInfo();
   if (!state.courses.length) {
-    return '<div class="card"><div class="section-title"><h2>课程复习轮次</h2></div>' +
-      '<p class="help">还没有课程。添加课程并标记「已完成」后，就可以按轮次安排复习（默认 3 轮，可在「计划」里改）。</p></div>';
+    return '<div class="card"><div class="section-title"><h2>课程学习轮次</h2></div>' +
+      '<p class="help">还没有课程。添加课程并标记「已完成」后，就可以按轮次安排学习（默认 3 轮，可在「课程」页按科目改）。</p></div>';
   }
   if (!info.doneCourses.length) {
-    return '<div class="card"><div class="section-title"><h2>课程复习轮次</h2><span class="spacer"></span>' +
+    return '<div class="card"><div class="section-title"><h2>课程学习轮次</h2><span class="spacer"></span>' +
       '<span class="badge">共 ' + info.rounds + ' 轮</span></div>' +
-      '<p class="help">先把看完的课标记「已完成」，它们才会进入复习轮次。</p></div>';
+      '<p class="help">先把看完的课标记「已完成」，它们才会进入学习轮次。</p></div>';
   }
   const gate = roundGate();
   const bars = info.rows.map(function (x) {
@@ -4020,11 +4024,11 @@ function reviewRoundsCard() {
             '<span class="badge">第 ' + info.current + ' 轮</span></div>' +
           '<div style="display:flex;align-items:center;gap:10px;margin-top:4px">' +
             '<span style="flex:1">' + esc(c.name) + '</span>' +
-            '<button class="btn sm" data-act="review-course" data-id="' + c.id + '">复习完成 +1</button>' +
+            '<button class="btn sm" data-act="review-course" data-id="' + c.id + '">学习完成 +1</button>' +
           '</div></div>';
       }).join('')
-    : '<p class="help">全部课程都已完成 ' + info.rounds + ' 轮复习，保持住就好。</p>';
-  return '<div class="card"><div class="section-title"><h2>课程复习轮次</h2><span class="spacer"></span>' +
+    : '<p class="help">全部课程都已完成 ' + info.rounds + ' 轮学习，保持住就好。</p>';
+  return '<div class="card"><div class="section-title"><h2>课程学习轮次</h2><span class="spacer"></span>' +
       '<span class="badge">共 ' + info.rounds + ' 轮</span>' +
       (info.pending.length ? '<button class="btn sm teal" data-act="review-round-all" data-round="' + info.current + '">把第 ' + info.current + ' 轮全部标记完成</button>' : '') +
     '</div>' +
@@ -4058,7 +4062,7 @@ function viewReview() {
           (w.dueDate < today ? '<span class="badge red">逾期 ' + diffDays(w.dueDate, today) + ' 天</span>' : '<span class="badge green">今日到期</span>') +
         '</div>' +
         '<div class="stem clamp">' + esc(q.stem) + '</div>' +
-        '<div class="small muted" style="margin-top:6px">已复习 ' + (w.count || 0) + ' 次' + (w.lastAt ? ' · 上次 ' + esc(w.lastAt) : '') + '</div>' +
+        '<div class="small muted" style="margin-top:6px">已学 ' + (w.count || 0) + ' 次' + (w.lastAt ? ' · 上次 ' + esc(w.lastAt) : '') + '</div>' +
         '<div class="acts">' +
           '<button class="btn sm primary" data-act="review-do" data-id="' + esc(w.id) + '">重做这题</button>' +
         '</div>' +
@@ -4202,7 +4206,7 @@ document.addEventListener('click', function (e) {
       if (q.reviewDone >= tgt) { q.done = true; q.doneAt = todayStr(); }
       q.wrong = false;
       save(); render();
-      toast('「' + (q.name || '真题') + '」已复习 ' + q.reviewDone + '/' + tgt + ' 次', 'ok');
+      toast('「' + (q.name || '真题') + '」已学 ' + q.reviewDone + '/' + tgt + ' 次', 'ok');
       break;
     }
     case 'real-plan-toggle': {
@@ -4277,7 +4281,7 @@ document.addEventListener('click', function (e) {
       if (!n) { toast('这一轮没有需要复习的课程'); break; }
       save();
       render();
-      toast('已标记第 ' + goal + ' 轮复习完成：' + n + ' 节', 'ok');
+      toast('已标记第 ' + goal + ' 轮学习完成：' + n + ' 节', 'ok');
       break;
     }
     case 'rename':
@@ -4557,6 +4561,7 @@ document.addEventListener('submit', function (e) {
   else if (t === 'answer') submitAnswer();
   else if (t === 'importdata') submitImportData();
   else if (t === 'bulkrename') submitBulkRename(f);
+  else if (t === 'rounds') submitRoundSettings();
 });
 
 document.addEventListener('input', function (e) {
@@ -4618,7 +4623,7 @@ document.addEventListener('change', function (e) {
     return;
   }
   if (!cb.checked) {
-    toast('复习轮次不能撤销；如需重来请到「课程」页调整', 'warn');
+    toast('学习轮次不能撤销；如需重来请到「课程」页调整', 'warn');
     render();
     return;
   }
@@ -5185,36 +5190,36 @@ function submitQuestion() {
 /* ---------- 计划 ---------- */
 function submitPlan() {
   const exam = fieldVal('planExam');
-  const daily = Number(fieldVal('planDaily'));
-  const section = Number(fieldVal('planSection'));
-  const roundsInput = Number(fieldVal('planRounds'));
-  const fallback = Number(fieldVal('planFallback'));
-  const cross = !!(document.getElementById('planCross') && document.getElementById('planCross').checked);
   if (!exam) { toast('请选择考试日期', 'warn'); return; }
   if (diffDays(todayStr(), exam) <= 0) { toast('考试日期需晚于今天，否则无法排课', 'warn'); return; }
-  if (!(daily >= 10)) { toast('每日学习时间至少 10 分钟', 'warn'); return; }
-  if (!(section >= 5)) { toast('单节预估时长至少 5 分钟', 'warn'); return; }
   state.plan.examDate = exam;
-  state.plan.dailyMinutes = daily;
-  state.plan.sectionMinutes = section;
-  state.plan.reviewRounds = roundsInput >= 0 && roundsInput <= 6 ? Math.round(roundsInput) : 3;
-  /* 各科轮次：读取每个 data-subj-rounds 输入；留空 = 回落到默认值（从 subjectRounds 删除该科） */
+  save(true);
+  render();
+  const info = planInfo();
+  const toastMsg = info.pendingTasks > 0 ? ('考试日期已保存：共 ' + info.pendingTasks + ' 项待排，平均每天 ' + info.quota + ' 项') : '考试日期已保存';
+  toast(toastMsg, 'ok');
+}
+
+/* 课程页：学习轮次 + 兜底时长（排课三输入中的「学习轮次」入口） */
+function submitRoundSettings() {
+  const roundsInput = Number(fieldVal('rndDefault'));
+  const fallback = Number(fieldVal('rndFallback'));
   const sr = {};
   document.querySelectorAll('input[data-subj-rounds]').forEach(function (el) {
-    const s = el.getAttribute('data-subj-rounds');
+    const name = el.getAttribute('data-subj-rounds');
     const raw = String(el.value == null ? '' : el.value).trim();
     if (!raw) return;
     const n = Number(raw);
     if (!isFinite(n)) return;
-    sr[s] = Math.max(0, Math.min(6, Math.round(n)));
+    sr[name] = Math.max(0, Math.min(6, Math.round(n)));
   });
+  state.plan.reviewRounds = (roundsInput >= 0 && roundsInput <= 6) ? Math.round(roundsInput) : 3;
   state.plan.subjectRounds = sr;
-  state.plan.fallbackMinutes = fallback >= 10 && fallback <= 180 ? Math.round(fallback) : 45;
-  state.plan.crossSubject = cross;
+  state.plan.fallbackMinutes = (fallback >= 10 && fallback <= 180) ? Math.round(fallback) : 45;
   save(true);
   render();
   const info = planInfo();
-  toast('计划已保存：每天约 ' + info.quota + ' 项 ≈ ' + info.estMinutes + ' 分钟', 'ok');
+  toast('学习轮次已保存：共 ' + info.reviewTotal + ' 项轮次任务' + (info.exam ? ('，每天约 ' + info.quota + ' 项') : '（设置考试日期后开始排课）'), 'ok');
 }
 
 /* ---------- CSV ---------- */
