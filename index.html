@@ -317,6 +317,9 @@ html[data-theme="dark"] .srline,html[data-theme="dark"] .ptline{border-top-color
 .task-row .tname b{font-weight:600}
 .task-row .tmeta{color:var(--muted);font-size:12px;margin-left:2px}
 .task-row .tmins{color:var(--muted);font-size:12px;flex:none}
+.badge.subj{background:var(--violet-soft,#eef0ff);color:#5a4fbf;border-color:#e0e3fb}
+.done-subj{opacity:.72;font-weight:500;margin-left:2px}
+html[data-theme="dark"] .badge.subj{background:#232a3d;color:#a8b4ff;border-color:#2f3752}
 .task-row.checked .tname{color:var(--muted);text-decoration:line-through}
 .day-count{font-size:12px;color:var(--muted)}
 
@@ -915,7 +918,8 @@ function defaultState() {
       bank: {
         real: { q: '', subject: '', status: '', year: '' }
       },
-      overviewOpen: {}
+      overviewOpen: {},
+      dayOpen: {}
     },
     meta: {
       createdAt: Date.now(),
@@ -1073,6 +1077,11 @@ function coerceState(raw) {
       }
     }
     if (raw.ui.overviewOpen && typeof raw.ui.overviewOpen === 'object') s.ui.overviewOpen = raw.ui.overviewOpen;
+    if (raw.ui.dayOpen && typeof raw.ui.dayOpen === 'object') {
+      Object.keys(raw.ui.dayOpen).forEach(function (d) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(d)) s.ui.dayOpen[d] = !!raw.ui.dayOpen[d];
+      });
+    }
   }
   if (raw.meta && typeof raw.meta === 'object') {
     s.meta.createdAt = raw.meta.createdAt || Date.now();
@@ -2533,9 +2542,10 @@ function openRedeemModal() {
 /* 某天具体完成了哪些课程 */function completedCoursesOn(date) {
   const out = [];
   state.courses.forEach(function (c) {
-    if (c.done && c.doneAt === date) out.push({ name: c.name, kind: 'learn', round: 0 });
+    const subj = c.subject || '未分类';
+    if (c.done && c.doneAt === date) out.push({ name: c.name, kind: 'learn', round: 0, subject: subj });
     (c.reviewLog || []).forEach(function (d, i) {
-      if (d === date) out.push({ name: c.name, kind: 'review', round: i + 1 });
+      if (d === date) out.push({ name: c.name, kind: 'review', round: i + 1, subject: subj });
     });
   });
   return out;
@@ -3744,9 +3754,12 @@ function dayCards(rows) {
       const isLearn = t.kind === 'learn';
       const kindTxt = isLearn ? '听课' : ('学习 第 ' + t.round + ' 轮');
       const sub = [t.chapter, t.section].filter(Boolean).join(' · ');
+      const c0 = findCourse(t.id);
+      const subj = (c0 && c0.subject) ? c0.subject : '未分类';   /* 科目一律取自课程数据，缺失时兜底 */
       return '<label class="task-row' + (on ? ' checked' : '') + '">' +
         '<input type="checkbox" data-check="' + (isLearn ? 'learn' : 'review') + '" data-id="' + esc(t.id) + '"' +
           (isLearn ? '' : ' data-round="' + (t.round || 1) + '"') + (on ? ' checked' : '') + '>' +
+        '<span class="badge subj">' + esc(subj) + '</span>' +
         '<span class="badge ' + (isLearn ? 'blue' : 'amber') + '">' + kindTxt + '</span>' +
         '<span class="tname"><b>' + esc(t.name || '（课程已删除）') + '</b>' +
           (sub ? '<span class="tmeta">' + esc(sub) + '</span>' : '') + '</span>' +
@@ -3761,13 +3774,16 @@ function dayCards(rows) {
       (finished.length
         ? '<span class="small muted">当天完成：</span>' + finished.map(function (x) {
             return '<span class="badge ' + (x.kind === 'learn' ? 'green' : 'amber') + '">' + esc(x.name) +
+              ' <span class="done-subj">' + esc(x.subject || '未分类') + '</span>' +
               (x.kind === 'learn' ? ' · 听课' : ' · 第 ' + x.round + ' 轮学习') + '</span>';
           }).join(' ')
         : (doneCount > 0
             ? '<span class="small muted">当天完成 ' + doneCount + ' 项（较早记录未保存课程名）</span>'
             : (r.rest ? '' : '<span class="small muted">当天还没有完成记录</span>'))) +
       '</div>';
-    return '<details class="day' + (r.isToday ? ' today' : '') + '"' + (r.isToday ? ' open' : '') + '>' +
+    /* 展开状态存在 state.ui.dayOpen，刷新/重绘都不丢；今天默认展开 */
+    const isOpen = state.ui.dayOpen[r.date] !== undefined ? !!state.ui.dayOpen[r.date] : r.isToday;
+    return '<details class="day' + (r.isToday ? ' today' : '') + '" data-day="' + r.date + '"' + (isOpen ? ' open' : '') + '>' +
       '<summary>' +
         '<span class="d-date">' + fmtDateCN(r.date) + '</span>' +
         '<span class="small muted">' + weekdayCN(r.date) + '</span>' +
@@ -4613,6 +4629,13 @@ document.addEventListener('focusout', function (e) {
   applyRoundInputs(true);
   if (pendingRenderWhileEditing) setTimeout(function () { render(); }, 0);
 });
+/* 按天打卡：展开/收起只在用户手动点击时发生，并把状态存进 state.ui.dayOpen（重绘、刷新都不丢） */
+document.addEventListener('toggle', function (e) {
+  const d = e.target;
+  if (!d || d.tagName !== 'DETAILS' || !d.dataset || !d.dataset.day) return;
+  state.ui.dayOpen[d.dataset.day] = !!d.open;
+  save(true);
+}, true);
 /* 完成比例输入时，实时换算「已完成到第几页」 */
 document.addEventListener('input', function (e) {
   const box = e.target.closest ? e.target.closest('[data-pdf-pct]') : null;
