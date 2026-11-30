@@ -2821,7 +2821,12 @@ function refreshPointsChip() {
   const chip = document.getElementById('ptChip');
   if (chip) chip.title = '累计打卡积分 ' + p.total.toFixed(1) + ' 分 · 今天 +' + p.todayPts.toFixed(1) + ' 分（点击查看计划）';
 }
+let pendingRenderWhileEditing = false;
 function render() {
+  /* 学习轮次输入框正在编辑时先不重绘，避免同步/轮询把刚输入的值刷掉 */
+  const ae = document.activeElement;
+  if (ae && ae.closest && ae.closest('form[data-form="rounds"]')) { pendingRenderWhileEditing = true; return; }
+  pendingRenderWhileEditing = false;
   applyTitle();
   applyTheme();
   refreshPointsChip();
@@ -4569,6 +4574,45 @@ document.addEventListener('input', function (e) {
   if (!el) return;
   onFilterChange(el);
 });
+/* 学习轮次：边输入边写 state（不重绘），这样任何后台重绘/刷新都不会丢值 */
+let roundInputTimer = 0;
+function applyRoundInputs(silent) {
+  const dEl = document.getElementById('rndDefault');
+  const fEl = document.getElementById('rndFallback');
+  if (dEl) {
+    const n = Number(dEl.value);
+    if (isFinite(n)) state.plan.reviewRounds = Math.max(0, Math.min(6, Math.round(n)));
+  }
+  if (fEl) {
+    const n = Number(fEl.value);
+    if (isFinite(n) && n >= 10 && n <= 180) state.plan.fallbackMinutes = Math.round(n);
+  }
+  const sr = {};
+  document.querySelectorAll('input[data-subj-rounds]').forEach(function (el) {
+    const name = el.getAttribute('data-subj-rounds');
+    const raw = String(el.value == null ? '' : el.value).trim();
+    if (!raw) return;
+    const n = Number(raw);
+    if (!isFinite(n)) return;
+    sr[name] = Math.max(0, Math.min(6, Math.round(n)));
+  });
+  state.plan.subjectRounds = sr;
+  save(true);
+  if (!silent) { /* 只在 blurs 时才重绘标签 */ }
+}
+document.addEventListener('input', function (e) {
+  const el = e.target;
+  if (!el || !el.closest) return;
+  if (!el.closest('form[data-form="rounds"]')) return;
+  clearTimeout(roundInputTimer);
+  roundInputTimer = setTimeout(function () { applyRoundInputs(true); }, 250);
+});
+document.addEventListener('focusout', function (e) {
+  const el = e.target;
+  if (!el || !el.closest || !el.closest('form[data-form="rounds"]')) return;
+  applyRoundInputs(true);
+  if (pendingRenderWhileEditing) setTimeout(function () { render(); }, 0);
+});
 /* 完成比例输入时，实时换算「已完成到第几页」 */
 document.addEventListener('input', function (e) {
   const box = e.target.closest ? e.target.closest('[data-pdf-pct]') : null;
@@ -5202,21 +5246,7 @@ function submitPlan() {
 
 /* 课程页：学习轮次 + 兜底时长（排课三输入中的「学习轮次」入口） */
 function submitRoundSettings() {
-  const roundsInput = Number(fieldVal('rndDefault'));
-  const fallback = Number(fieldVal('rndFallback'));
-  const sr = {};
-  document.querySelectorAll('input[data-subj-rounds]').forEach(function (el) {
-    const name = el.getAttribute('data-subj-rounds');
-    const raw = String(el.value == null ? '' : el.value).trim();
-    if (!raw) return;
-    const n = Number(raw);
-    if (!isFinite(n)) return;
-    sr[name] = Math.max(0, Math.min(6, Math.round(n)));
-  });
-  state.plan.reviewRounds = (roundsInput >= 0 && roundsInput <= 6) ? Math.round(roundsInput) : 3;
-  state.plan.subjectRounds = sr;
-  state.plan.fallbackMinutes = (fallback >= 10 && fallback <= 180) ? Math.round(fallback) : 45;
-  save(true);
+  applyRoundInputs(true);   /* 直接读当前 DOM 写进 state，逻辑与边输边存一致 */
   render();
   const info = planInfo();
   toast('学习轮次已保存：共 ' + info.reviewTotal + ' 项轮次任务' + (info.exam ? ('，每天约 ' + info.quota + ' 项') : '（设置考试日期后开始排课）'), 'ok');
