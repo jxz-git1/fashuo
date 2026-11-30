@@ -282,6 +282,23 @@ html[data-theme="dark"] .srline,html[data-theme="dark"] .ptline{border-top-color
 .kb-row .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kb-row .pct{flex:none;font-variant-numeric:tabular-nums}
 
+/* ---------- 成绩录入与曲线 ---------- */
+.score-card{margin-bottom:14px}
+.scform{display:grid;grid-template-columns:160px 140px 1fr auto;gap:10px;align-items:end;margin:4px 0 10px}
+.scform .field{margin:0}
+.scform .btn{height:38px}
+.chart-wrap{border:1px solid var(--line2);border-radius:12px;background:var(--card);padding:6px;margin:6px 0 10px}
+.chart-wrap canvas{display:block;width:100%}
+.sclist{display:flex;flex-direction:column;gap:2px;max-height:220px;overflow:auto}
+.scrow{display:flex;align-items:center;gap:10px;padding:6px 4px;border-top:1px solid var(--line2);font-size:13px}
+.scrow:first-child{border-top:0}
+.scd{font-variant-numeric:tabular-nums;color:var(--ink2)}
+.scs{font-size:15px;color:var(--ink)}
+@media (max-width: 640px){
+  .scform{grid-template-columns:1fr 1fr}
+  .scform .btn{grid-column:1/-1;height:40px}
+}
+
 /* ---------- 按天打卡 ---------- */
 .daylist{display:flex;flex-direction:column;gap:8px}
 .day{border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden}
@@ -781,6 +798,25 @@ function cycleTheme() {
 /* ---------- 小工具 ---------- */
 function pad2(n) { return String(n).padStart(2, '0'); }
 function uid(p) { return (p || 'id') + '_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3); }
+/* 课程录入顺序号：排课严格按它推进（与复习轮数解耦） */
+function nextCourseOrd() {
+  let m = 0;
+  state.courses.forEach(function (c) { const o = Number(c && c.ord) || 0; if (o > m) m = o; });
+  return m + 1;
+}
+/* 按录入顺序返回课程副本（不改变 state.courses 本身） */
+function coursesByOrd() {
+  return state.courses.slice().sort(function (a, b) {
+    const x = Number(a && a.ord) || 0, y = Number(b && b.ord) || 0;
+    return x - y;
+  });
+}
+/* 复习轮数：允许 0（= 不排复习），上限 6 */
+function planRounds() {
+  const n = Number(state.plan && state.plan.reviewRounds);
+  if (!isFinite(n)) return 3;
+  return Math.max(0, Math.min(6, Math.round(n)));
+}
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, function (m) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
@@ -846,12 +882,13 @@ function defaultState() {
     v: 1,
     courses: [],
     questions: { real: [] },
+    scores: [],
     wrong: [],
     pdfs: [],
     pdfProg: {},
     restDays: {},
     realPlan: { ids: [], confirmedAt: 0 },
-    plan: { examDate: '', dailyMinutes: 120, sectionMinutes: 25, reviewRounds: 3, fallbackMinutes: 45 },
+    plan: { examDate: '', dailyMinutes: 120, sectionMinutes: 25, reviewRounds: 3, fallbackMinutes: 45, crossSubject: false },
     points: { total: 0, log: {}, savedAt: 0, redeem: { spent: 0, log: {}, rules: { ratio: 0.2, dailyMax: 20, refundable: true } } },
     daily: {},
     pinned: {},
@@ -883,6 +920,19 @@ function coerceState(raw) {
   const s = defaultState();
   if (!raw || typeof raw !== 'object') return s;
   if (Array.isArray(raw.courses)) s.courses = raw.courses.filter(c => c && typeof c === 'object');
+  /* 成绩记录：日期 + 得分，按日期升序保存 */
+  if (Array.isArray(raw.scores)) {
+    s.scores = raw.scores.filter(function (r) {
+      return r && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || ''));
+    }).map(function (r) {
+      return {
+        id: String(r.id || uid('sc')), date: String(r.date),
+        score: Math.round(Number(r.score) || 0),
+        note: String(r.note || '').slice(0, 40),
+        createdAt: Number(r.createdAt) || 0
+      };
+    }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }).slice(0, 500);
+  }
   if (raw.questions && typeof raw.questions === 'object') {
     /* 习题库已移除：只保留真题（旧的 exercise 数据不再载入） */
     if (Array.isArray(raw.questions.real)) s.questions.real = raw.questions.real.filter(Boolean).map(function (q) {
@@ -924,15 +974,21 @@ function coerceState(raw) {
     s.plan.dailyMinutes = Number(raw.plan.dailyMinutes) > 0 ? Number(raw.plan.dailyMinutes) : 120;
     s.plan.sectionMinutes = Number(raw.plan.sectionMinutes) > 0 ? Number(raw.plan.sectionMinutes) : 25;
     const rr = Number(raw.plan.reviewRounds);
-    s.plan.reviewRounds = rr >= 1 && rr <= 6 ? Math.round(rr) : 3;
+    s.plan.reviewRounds = rr >= 0 && rr <= 6 ? Math.round(rr) : 3;
+    s.plan.crossSubject = !!raw.plan.crossSubject;
     const fb = Number(raw.plan.fallbackMinutes);
     s.plan.fallbackMinutes = fb >= 10 && fb <= 180 ? Math.round(fb) : 45;
   }
-  s.courses = s.courses.map(c => {
+  s.courses = s.courses.map(function (c, i) {
     const n = Number(c.reviewed);
     c.reviewed = n >= 0 ? Math.min(6, Math.round(n)) : 0;
+    /* ord = 录入顺序（课程链接的先后顺序）；老数据按数组顺序补号 */
+    const o = Number(c.ord);
+    c.ord = isFinite(o) && o > 0 ? o : i + 1;
+    c.seconds = Number(c.seconds) || 0;
+    c.done = !!c.done;
     return c;
-  });
+  }).sort(function (a, b) { return (a.ord || 0) - (b.ord || 0); });
   if (raw.daily && typeof raw.daily === 'object') s.daily = raw.daily;
   /* 积分快照：只认已结算的记录，total 一律由记录重算，避免手改/旧版脏数据 */
   s.points = { total: 0, log: {}, savedAt: 0, redeem: { spent: 0, log: {}, rules: { ratio: 0.2, dailyMax: 20, refundable: true } } };
@@ -1140,7 +1196,7 @@ function courseData(c) {
     subject: c.subject, chapter: c.chapter, section: c.section, name: c.name,
     original: c.original, video: c.video || '', seconds: Number(c.seconds) || 0,
     done: !!c.done, reviewed: Number(c.reviewed) || 0,
-    minutes: Number(c.minutes) || 0, minutesSource: c.minutesSource || '',
+    minutes: Number(c.minutes) || 0, minutesSource: c.minutesSource || '', ord: Number(c.ord) || 0,
     reviewLog: (c.reviewLog || []).slice(-30), createdAt: Number(c.createdAt) || 0
   };
 }
@@ -1155,7 +1211,7 @@ function wrongData(w) {
   return { kind: w.kind, qid: w.qid, stage: Number(w.stage) || 0, count: Number(w.count) || 0, dueDate: w.dueDate, lastAt: Number(w.lastAt) || 0 };
 }
 function planData(p) {
-  return { examDate: p.examDate || '', dailyMinutes: Number(p.dailyMinutes) || 0, sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 3, fallbackMinutes: Number(p.fallbackMinutes) || 45 };
+  return { examDate: p.examDate || '', dailyMinutes: Number(p.dailyMinutes) || 0, sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject };
 }
 function metaData(m) {
   return {
@@ -1168,8 +1224,10 @@ function metaData(m) {
     }
   };
 }
-function pdfData(p) {
-  return {
+function scoreData(s) {
+  return { date: String(s.date || ''), score: Number(s.score) || 0, note: String(s.note || ''), createdAt: Number(s.createdAt) || 0 };
+}
+function pdfData(p) {  return {
     name: p.name || 'PDF', fileName: p.fileName || p.name || '', pageCount: Number(p.pageCount) || 0, subject: p.subject || '未分类',
     chapters: (p.chapters || []).slice(0, 120),
     pages: (p.pages || []).slice(0, 400),
@@ -1198,6 +1256,7 @@ function collectRecords() {
   });
   state.wrong.forEach(function (w) { put('wrong', w.kind + ':' + w.qid, wrongData(w)); });
   (state.pdfs || []).forEach(function (p) { put('pdf', p.id, pdfData(p)); });
+  (state.scores || []).forEach(function (s) { put('score', s.id, scoreData(s)); });
   Object.keys(state.pdfProg || {}).forEach(function (k) { put('pdfprog', k, state.pdfProg[k]); });
   put('plan', 'plan', planData(state.plan));
   put('points', 'points', pointsData());
@@ -1289,6 +1348,14 @@ function applyRemote(records, m) {
       state.pdfProg[r.id] = r.data || { pct: 0 };
       changed++;
     }
+    else if (r.kind === 'score') {
+      state.scores = state.scores || [];
+      const idx = state.scores.findIndex(function (x) { return x.id === r.id; });
+      const rec = Object.assign({ id: r.id }, r.data || {});
+      if (idx >= 0) state.scores[idx] = rec; else state.scores.push(rec);
+      state.scores.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+      changed++;
+    }
   });
   return changed;
 }
@@ -1333,6 +1400,12 @@ function collectOne(key) {
     if (!d) return null;
     return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
   }
+  if (kind === 'score') {
+    const s = (state.scores || []).find(function (x) { return x.id === id; });
+    if (!s) return null;
+    const d = scoreData(s);
+    return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
+  }
   return null;
 }
 
@@ -1344,6 +1417,7 @@ function removeLocal(kind, id) {
   else if (kind === 'daily') delete state.daily[id];
   else if (kind === 'pdf') state.pdfs = (state.pdfs || []).filter(function (p) { return p.id !== id; });
   else if (kind === 'pdfprog') delete (state.pdfProg || {})[id];
+  else if (kind === 'score') state.scores = (state.scores || []).filter(function (s) { return s.id !== id; });
 }
 
 function setSyncLabel(text, cls) {
@@ -1844,14 +1918,15 @@ function minutesLabel(c) {
 
 /* 剩余任务 = 未完成课程的学习任务 + 各轮未完成复习任务。 */
 function taskList() {
-  const learn = state.courses.filter(function (c) { return !c.done; })
-    .map(function (c) { return { cid: c.id, subject: c.subject, kind: 'learn', round: 0 }; });
-  const rounds = Math.max(1, Number(state.plan.reviewRounds) || 3);
+  const ordered = coursesByOrd();
+  const learn = ordered.filter(function (c) { return !c.done; })
+    .map(function (c) { return { cid: c.id, subject: c.subject, kind: 'learn', round: 0, ord: Number(c.ord) || 0 }; });
+  const rounds = planRounds();
   const review = [];
   for (let r = 1; r <= rounds; r++) {
-    state.courses.forEach(function (c) {
+    ordered.forEach(function (c) {
       if (!c.done) return;
-      if ((Number(c.reviewed) || 0) < r) review.push({ cid: c.id, subject: c.subject, kind: 'review', round: r });
+      if ((Number(c.reviewed) || 0) < r) review.push({ cid: c.id, subject: c.subject, kind: 'review', round: r, ord: Number(c.ord) || 0 });
     });
   }
   return { learn: learn, review: review, total: learn.length + review.length };
@@ -1883,13 +1958,16 @@ function interleaveBySubject(tasks) {
   }
   return out;
 }
-/* 排课顺序：先全部学习任务 → 第 1 轮复习 → 第 2 轮复习 …，每段内部科目交替。 */
+/* 排课顺序（默认）：严格按课程录入顺序——先全部学习任务，再第 1 轮复习、第 2 轮…
+   若 state.plan.crossSubject 打开，则在每一段内部按科目交替（会打乱顺序）。 */
 function planQueue() {
   const t = taskList();
-  let q = interleaveBySubject(t.learn);
-  const rounds = Math.max(1, Number(state.plan.reviewRounds) || 3);
+  const useCross = !!state.plan.crossSubject;
+  let q = useCross ? interleaveBySubject(t.learn) : t.learn;
+  const rounds = planRounds();
   for (let r = 1; r <= rounds; r++) {
-    q = q.concat(interleaveBySubject(t.review.filter(function (x) { return x.round === r; })));
+    const seg = t.review.filter(function (x) { return x.round === r; });
+    q = q.concat(useCross ? interleaveBySubject(seg) : seg);
   }
   return q;
 }
@@ -2116,6 +2194,7 @@ function planInfo() {
   const queue = planQueue();
   const remaining = state.courses.filter(c => !c.done).length;
   const daysLeft = exam ? diffDays(today, exam) : null;
+  const expired = daysLeft !== null && daysLeft <= 0;
   const usableDays = daysLeft === null ? null : Math.max(1, daysLeft);
   const pendingTasks = queue.length;
   const quota = (usableDays && usableDays > 0) ? Math.ceil(pendingTasks / usableDays) : pendingTasks;
@@ -2128,8 +2207,14 @@ function planInfo() {
     const c = findCourse(t.cid);
     return a + (c ? courseMinutes(c).min : fallbackMin);
   }, 0);
+  const rounds = planRounds();
   return {
     exam: exam, daysLeft: daysLeft, remaining: remaining, quota: quota,
+    expired: expired,
+    noCourses: state.courses.length === 0,
+    noRounds: rounds === 0,
+    reviewTotal: rounds * state.courses.length,
+    rounds: rounds,
     capacity: capacity, dailyMinutes: state.plan.dailyMinutes,
     sectionMinutes: state.plan.sectionMinutes,
     todayDone: todayDone,
@@ -2149,7 +2234,7 @@ function scheduleRows(info) {
   const rows = [];
   if (!info.exam) return rows;
   const today = todayStr();
-  if (diffDays(today, info.exam) < 0) return rows;
+  if (diffDays(today, info.exam) <= 0) return rows;   /* 考试日已到/已过：无法排课 */
   let queue = planQueue();
   const fb = info.fallbackMinutes;
   for (let i = 0; i < 30; i++) {
@@ -2349,6 +2434,7 @@ function render() {
     default: html = viewOverview();
   }
   v.innerHTML = html;
+  if (document.getElementById('scoreChart')) drawScoreChart();
 }
 
 /* ---------- 总览 ---------- */
@@ -2522,7 +2608,7 @@ function viewOverview() {
 /* ---------- 课程 ---------- */
 function courseTree() {
   const map = new Map();
-  state.courses.forEach(function (c) {
+  coursesByOrd().forEach(function (c) {
     if (!map.has(c.subject)) map.set(c.subject, new Map());
     const cm = map.get(c.subject);
     if (!cm.has(c.chapter)) cm.set(c.chapter, []);
@@ -2537,11 +2623,11 @@ function lessonRow(c) {
   const cm = courseMinutes(c);
   meta.push('<button class="badge ' + (cm.estimated ? 'amber' : '') + '" data-act="edit-min" data-id="' + c.id + '" title="点击修改预计时长">' +
     cm.min + ' 分钟' + (cm.estimated ? '·估算' : '') + '</button>');
-  const rounds = Math.max(1, Number(state.plan.reviewRounds) || 3);
+  const rounds = planRounds();
   const doneRounds = Math.min(rounds, Number(c.reviewed) || 0);
   const gate = roundGate();
   const nextLocked = c.done && doneRounds < rounds && (doneRounds + 1) > gate.allowed;
-  const reviewBadge = doneRounds
+  const reviewBadge = (rounds > 0 && doneRounds)
     ? '<span class="badge ' + (doneRounds >= rounds ? 'green' : 'amber') + '">第 ' + doneRounds + ' 轮已完成</span> <span class="badge">复习 ' + doneRounds + '/' + rounds + '</span>'
     : '';
   const lockBadge = '';
@@ -2984,6 +3070,7 @@ function viewBank(kind) {
       '<button class="btn teal" data-act="practice" data-kind="' + kind + '"' + (filtered.length ? '' : ' disabled') + '>开始练习（' + filtered.length + '）</button>' +
     '</div>' +
     kbPanel(kind) +
+    (kind === 'real' ? scoreCard() : '') +
     '<div class="row" style="margin-bottom:12px">' +
       '<input class="search" type="text" placeholder="搜索题干 / 答案 / 章节…" value="' + esc(b.q) + '" data-filter data-kind="' + kind + '" data-field="q">' +
       '<select style="max-width:150px" data-filter data-kind="' + kind + '" data-field="subject"><option value="">全部科目</option>' + subjectOptions(b.subject) + '</select>' +
@@ -3003,6 +3090,172 @@ function viewBank(kind) {
     qSelBar(kind, filtered.length) +
     '<div id="bankList">' + renderBankList(kind) + '</div>' +
   '</div></div>';
+}
+
+/* ---------- 成绩录入与成绩曲线 ---------- */
+function scoresSorted() {
+  return (state.scores || []).slice().sort(function (a, b) {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    return (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);
+  });
+}
+function scoreCard() {
+  const list = scoresSorted();
+  const best = list.reduce(function (m, s) { return Math.max(m, Number(s.score) || 0); }, 0);
+  const rows = list.slice().reverse().map(function (s) {
+    return '<div class="scrow">' +
+      '<span class="scd">' + esc(s.date) + '</span>' +
+      '<b class="scs">' + (Number(s.score) || 0) + '</b>' +
+      (s.note ? '<span class="small muted">' + esc(s.note) + '</span>' : '') +
+      '<span class="spacer"></span>' +
+      '<button class="btn sm ghost" data-act="score-del" data-id="' + esc(s.id) + '">删除</button></div>';
+  }).join('');
+  return '<div class="card score-card">' +
+    '<div class="section-title"><h2>成绩录入</h2>' +
+      '<span class="badge">' + list.length + ' 次</span>' +
+      (list.length ? '<span class="badge green">最高 ' + best + '</span>' : '') +
+      '<span class="spacer"></span>' +
+      '<span class="small muted">按日期绘制；只有 1 条时显示为单点</span></div>' +
+    '<div class="scform">' +
+      '<label class="field"><span>日期</span><input type="date" id="scDate" value="' + todayStr() + '"></label>' +
+      '<label class="field"><span>成绩</span><input type="number" id="scScore" min="0" max="1000" step="0.5" placeholder="例如 85"></label>' +
+      '<label class="field"><span>备注（可选）</span><input type="text" id="scNote" maxlength="40" placeholder="如：2024 年真题"></label>' +
+      '<button class="btn primary" data-act="score-add">＋ 添加成绩</button>' +
+    '</div>' +
+    '<div class="chart-wrap"><canvas id="scoreChart"></canvas></div>' +
+    (list.length ? '<div class="sclist">' + rows + '</div>'
+      : '<p class="help">还没有成绩记录。录入日期与分数后，这里会画出成绩曲线。</p>') +
+  '</div>';
+}
+function addScore() {
+  const date = String(fieldVal('scDate') || '').trim();
+  const scoreRaw = String(fieldVal('scScore') || '').trim();
+  const note = String(fieldVal('scNote') || '').trim().slice(0, 40);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('请选择成绩日期', 'warn'); return; }
+  if (!scoreRaw || !isFinite(Number(scoreRaw))) { toast('请填写成绩（数字）', 'warn'); return; }
+  const score = Number(scoreRaw);
+  if (score < 0 || score > 1000) { toast('成绩需在 0–1000 之间', 'warn'); return; }
+  state.scores = state.scores || [];
+  state.scores.push({ id: uid('sc'), date: date, score: Math.round(score * 10) / 10, note: note, createdAt: Date.now() });
+  state.scores.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+  save();
+  render();
+  toast('已记录 ' + date + ' 成绩 ' + (Math.round(score * 10) / 10), 'ok');
+}
+function deleteScore(id) {
+  const s = (state.scores || []).find(function (x) { return x.id === id; });
+  if (!s) return;
+  askConfirm('删除这条成绩？', s.date + ' · ' + s.score + ' 分，删除后曲线立即更新。', function () {
+    state.scores = (state.scores || []).filter(function (x) { return x.id !== id; });
+    save();
+    render();
+    toast('已删除成绩记录');
+  });
+}
+function niceStep(v) {
+  const p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10));
+  const n = v / p;
+  const m = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+  return m * p;
+}
+/* 原生 Canvas 折线：横轴日期（按真实时间比例），纵轴成绩，单点显示为圆点 */
+function drawScoreChart() {
+  const cv = document.getElementById('scoreChart');
+  if (!cv || !cv.getContext) return;
+  const list = scoresSorted();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(260, cv.clientWidth || 600), h = 220;
+  cv.width = Math.round(w * dpr);
+  cv.height = Math.round(h * dpr);
+  cv.style.height = h + 'px';
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement);
+  function cv2(name, fb) { const v = (css.getPropertyValue(name) || '').trim(); return v || fb; }
+  const cLine = cv2('--line', '#e7ecf5'), cMuted = cv2('--muted', '#8a94a6');
+  const cInk = cv2('--ink', '#1f2937'), cBrand = cv2('--brand', '#5b7cfa');
+  const cCard = cv2('--card', '#ffffff');
+  ctx.fillStyle = cCard;
+  ctx.fillRect(0, 0, w, h);
+  const padL = 46, padR = 18, padT = 18, padB = 30;
+  const iw = Math.max(10, w - padL - padR), ih = Math.max(10, h - padT - padB);
+  ctx.font = '11px system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+  if (!list.length) {
+    ctx.fillStyle = cMuted;
+    ctx.textAlign = 'center';
+    ctx.fillText('暂无成绩数据', w / 2, h / 2);
+    return;
+  }
+  const scores = list.map(function (s) { return Number(s.score) || 0; });
+  let maxS = Math.max.apply(null, scores.concat([10]));
+  let minS = Math.min.apply(null, scores.concat([maxS]));
+  if (maxS === minS) { maxS = minS + Math.max(10, Math.round(minS * 0.2)); }
+  const yMin = Math.max(0, Math.floor((minS - (maxS - minS) * 0.2) / 10) * 10);
+  const yMax = Math.ceil((maxS + (maxS - minS) * 0.15) / 10) * 10;
+  const step = niceStep(Math.max(1, (yMax - yMin) / 4));
+  const yTop = Math.ceil(yMax / step) * step;
+  const yBot = Math.floor(yMin / step) * step;
+  const yToPx = function (v) { return padT + ih - (v - yBot) / Math.max(1e-6, yTop - yBot) * ih; };
+  /* 横向网格 + 纵轴刻度 */
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (let v = yBot; v <= yTop + 1e-6; v += step) {
+    const y = yToPx(v);
+    ctx.strokeStyle = cLine;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y + 0.5);
+    ctx.lineTo(padL + iw, y + 0.5);
+    ctx.stroke();
+    ctx.fillStyle = cMuted;
+    ctx.fillText(String(Math.round(v)), padL - 8, y);
+  }
+  /* 横轴：日期（真实时间比例；同一天多条则按序号均分） */
+  const t0 = Date.parse(list[0].date + 'T00:00:00');
+  const t1 = Date.parse(list[list.length - 1].date + 'T00:00:00');
+  const span = Math.max(0, t1 - t0);
+  const xs = list.map(function (s, i) {
+    if (!span) return padL + (list.length === 1 ? iw / 2 : (iw * i) / (list.length - 1));
+    return padL + iw * (Date.parse(s.date + 'T00:00:00') - t0) / span;
+  });
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  const tickCount = Math.min(list.length, 4);
+  for (let i = 0; i < tickCount; i++) {
+    const idx = tickCount === 1 ? 0 : Math.round(i * (list.length - 1) / (tickCount - 1));
+    ctx.fillStyle = cMuted;
+    ctx.fillText(list[idx].date.slice(5), xs[idx], padT + ih + 8);
+  }
+  /* 折线与数据点 */
+  ctx.strokeStyle = cBrand;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  xs.forEach(function (x, i) { if (i === 0) ctx.moveTo(x, yToPx(scores[i])); else ctx.lineTo(x, yToPx(scores[i])); });
+  ctx.stroke();
+  xs.forEach(function (x, i) {
+    const y = yToPx(scores[i]);
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = cCard;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = cBrand;
+    ctx.stroke();
+    if (list.length <= 12) {
+      ctx.fillStyle = cInk;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(String(scores[i]), x, y - 7);
+    }
+  });
+  if (list.length === 1) {
+    ctx.fillStyle = cMuted;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('只有 1 条记录：显示为单点，再录入一次即可连线', padL + iw / 2, padT + ih + 18);
+  }
 }
 
 /* ---------- 按天打卡课表 ---------- */
@@ -3137,18 +3390,32 @@ function viewPlan() {
   const today = todayStr();
   const feasible = plan.estMinutes <= plan.dailyMinutes;
   let statusCard;
-  if (!plan.exam) {
-    statusCard = '<div class="warnbox">还没有设置考试日期。填写日期后会按「剩余任务 ÷ 剩余天数」自动生成每日任务量（含复习轮次）。</div>';
-  } else if (plan.daysLeft < 0) {
-    statusCard = '<div class="errbox">考试日期已过，请更新为下一场考试日期。</div>';
+  if (!state.courses.length) {
+    statusCard = '<div class="warnbox">还没有课程。先到「课程」页按顺序录入课程（多条链接会按粘贴的先后顺序排课），再回来设置考试日期。</div>';
+  } else if (!plan.exam) {
+    statusCard = '<div class="warnbox">还没有设置考试日期。填写日期后会按「剩余任务 ÷ 剩余天数」自动生成每日任务量（含复习轮次），保证在考试前完成。</div>';
+  } else if (plan.daysLeft !== null && plan.daysLeft <= 0) {
+    statusCard = '<div class="errbox">考试日期已到或已过（剩余 0 天），无法排课。请把考试日期改成未来的日期。</div>';
+  } else if (plan.rounds === 0) {
+    statusCard = '<div class="warnbox">复习轮数设为 <b>0</b>：只排学习任务，不生成复习任务。需要复习时把轮数改成 1 或更多。</div>';
   } else if (!feasible) {
     statusCard = '<div class="warnbox">今天这 ' + plan.quota + ' 项约需 <b>' + plan.estMinutes + ' 分钟</b>，超过你设置的每日 ' + plan.dailyMinutes +
-      ' 分钟。<b>不影响排课</b>，只是会比较赶：可以把「预计时长」改小、加复习轮次前先确认时间，或把考试日期后的内容挪到周末集中补。</div>';
+      ' 分钟。<b>不影响排课</b>（没有任何「每日最少复习时间」的硬限制），只是会比较赶：可以缩短单节时长、或把考试日期往后调。</div>';
   } else {
-    statusCard = '<div class="okbox">当前节奏可行：每天约 ' + plan.quota + ' 项，预计 ' + plan.estMinutes + ' 分钟，在每日 ' + plan.dailyMinutes + ' 分钟内。' +
+    statusCard = '<div class="okbox">当前节奏可行：每天约 ' + plan.quota + ' 项，预计 ' + plan.estMinutes + ' 分钟。' +
+      '总量 = 学习 ' + plan.learnTasks + ' 项 + 复习 ' + plan.reviewTasks + ' 项（' + plan.rounds + ' 轮 × ' + state.courses.length + ' 门）。' +
       (plan.singleSubjectDay && plan.quota >= 2 ? '（今天内容集中在同一科目，按你的确认允许「单科日」。）' : '') +
       (sk.sameStreakDays ? ' 另：有 ' + sk.sameStreakDays + ' 天与前一天同科（最长连续 ' + sk.maxStreak + ' 天），已按严格口径计入单科日。' : '') + '</div>';
   }
+
+  const lastTaskRow = rows.filter(function (r) { return r.tasks.length; }).slice(-1)[0];
+  const reviewSummary = (state.courses.length && plan.exam && !plan.expired)
+    ? '<p class="help" style="margin-top:8px">排课口径：复习总量 = <b>' + plan.rounds + ' 轮 × ' + state.courses.length + ' 门 = ' + plan.reviewTotal + ' 项</b>' +
+      '（已复习 ' + Math.max(0, plan.reviewTotal - plan.reviewTasks) + ' 项，剩余 ' + plan.reviewTasks + ' 项），加上待学习 ' + plan.learnTasks + ' 项，共 ' + plan.pendingTasks + ' 项待排；' +
+      '在「今天 → 考试前一天」的 ' + Math.max(0, plan.daysLeft || 0) + ' 天里均摊，每天 ' + plan.quota + ' 项。' +
+      (lastTaskRow ? '按此推进，最后一批安排在 <b>' + fmtDateCN(lastTaskRow.date) + '</b>，' + (plan.exam ? '早于/等于考试日 ' + fmtDateCN(plan.exam) + '。' : '') : '') +
+      '没有设置任何「每日最少复习时长」限制。</p>'
+    : '';
 
   const pt = pointsInfo();
   const pointsLine = '<div class="ptline" style="margin-top:10px;border-top-color:transparent">' +
@@ -3209,8 +3476,9 @@ function viewPlan() {
         '<label class="field">考试日期<input type="date" id="planExam" value="' + esc(state.plan.examDate) + '"></label>' +
         '<label class="field">每日可用学习时间（分钟）<input type="number" id="planDaily" min="10" step="10" value="' + state.plan.dailyMinutes + '"></label>' +
         '<label class="field">每节课预估时长（分钟）<input type="number" id="planSection" min="5" step="5" value="' + state.plan.sectionMinutes + '"></label>' +
-        '<label class="field">计划复习几轮（1–6）<input type="number" id="planRounds" min="1" max="6" step="1" value="' + (Number(state.plan.reviewRounds) || 3) + '"></label>' +
+        '<label class="field">计划复习几轮（0–6，0 = 不排复习）<input type="number" id="planRounds" min="0" max="6" step="1" value="' + planRounds() + '"></label>' +
         '<label class="field">时长未知时按（分钟）<input type="number" id="planFallback" min="10" max="180" step="5" value="' + plan.fallbackMinutes + '"></label>' +
+        '<label class="row small" style="gap:6px;align-items:center;margin-top:4px"><input type="checkbox" id="planCross"' + (state.plan.crossSubject ? ' checked' : '') + '> 科目交替排课（默认关闭：严格按课程录入顺序排）</label>' +
         '<div class="field" style="justify-content:flex-end"><button class="btn primary" type="submit">保存计划</button></div>' +
       '</div>' +
       '<p class="help">时长取值顺序：B 站分P时长 → 手动填写 → 未知按上面兜底值估算（课程页显示「估算」可随时改）。</p>' +
@@ -3222,7 +3490,7 @@ function viewPlan() {
         '<div class="stat"><span class="k">剩余天数</span><span class="v">' + (plan.daysLeft === null ? '—' : Math.max(0, plan.daysLeft) + ' 天') + '</span><span class="s">' + (plan.exam ? esc(plan.exam) + ' 考试' : '未设置') + '</span></div>' +
         '<div class="stat"><span class="k">每日需完成</span><span class="v">' + plan.quota + ' 项</span><span class="s">约 ' + plan.estMinutes + ' 分钟</span></div>' +
         '<div class="stat"><span class="k">今日已完成</span><span class="v">' + plan.todayDone + ' 项</span><span class="s">' + (plan.behindToday ? '还差 ' + plan.behindToday + ' 项' : '已达成今日目标') + '</span></div>' +
-      '</div>' + statusCard + pointsLine +
+      '</div>' + statusCard + reviewSummary + pointsLine +
     '</div>' +
     '<div class="card"><div class="section-title"><h2>每日课表</h2><span class="spacer"></span><span class="small muted">课程进度落后时整行标红</span></div>' + tableHTML + '</div>' +
     '<div class="card"><div class="section-title"><h2>按天打卡</h2><span class="spacer"></span>' +
@@ -3653,6 +3921,12 @@ document.addEventListener('click', function (e) {
       break;
     case 'zhuma-import':
       zhumaImport(el.dataset.kind);
+      break;
+    case 'score-add':
+      addScore();
+      break;
+    case 'score-del':
+      deleteScore(el.dataset.id);
       break;
     case 'cb-del':
       deleteCheckedCourses();
@@ -4333,7 +4607,7 @@ async function submitCourse() {
     state.courses.push(markReviewOnly({
       id: uid('c'), subject: subject, chapter: chapter, section: section,
       original: p.name || section, name: name, video: p.url || '',
-      seconds: 0, done: false, doneAt: '', createdAt: Date.now(),
+      seconds: 0, done: false, doneAt: '', createdAt: Date.now(), ord: nextCourseOrd(),
       minutes: mins > 0 ? clamp(mins, 1, 600) : 0,
       minutesSource: src,
       reviewed: 0, reviewLog: []
@@ -4489,14 +4763,17 @@ function submitPlan() {
   const section = Number(fieldVal('planSection'));
   const roundsInput = Number(fieldVal('planRounds'));
   const fallback = Number(fieldVal('planFallback'));
+  const cross = !!(document.getElementById('planCross') && document.getElementById('planCross').checked);
   if (!exam) { toast('请选择考试日期', 'warn'); return; }
+  if (diffDays(todayStr(), exam) <= 0) { toast('考试日期需晚于今天，否则无法排课', 'warn'); return; }
   if (!(daily >= 10)) { toast('每日学习时间至少 10 分钟', 'warn'); return; }
   if (!(section >= 5)) { toast('单节预估时长至少 5 分钟', 'warn'); return; }
   state.plan.examDate = exam;
   state.plan.dailyMinutes = daily;
   state.plan.sectionMinutes = section;
-  state.plan.reviewRounds = roundsInput >= 1 && roundsInput <= 6 ? Math.round(roundsInput) : 3;
+  state.plan.reviewRounds = roundsInput >= 0 && roundsInput <= 6 ? Math.round(roundsInput) : 3;
   state.plan.fallbackMinutes = fallback >= 10 && fallback <= 180 ? Math.round(fallback) : 45;
+  state.plan.crossSubject = cross;
   save(true);
   render();
   const info = planInfo();
@@ -5118,7 +5395,7 @@ function importParsedFiles() {
     state.courses.push(markReviewOnly({
       id: uid('c'), subject: subject, chapter: chapter, section: section,
       original: section, name: section, video: video,
-      seconds: 0, done: false, doneAt: '', createdAt: Date.now(),
+      seconds: 0, done: false, doneAt: '', createdAt: Date.now(), ord: nextCourseOrd(),
       minutes: mins > 0 ? clamp(Math.round(mins), 1, 600) : 0,
       minutesSource: mins > 0 ? 'text' : '',
       reviewed: 0, reviewLog: []
@@ -7057,7 +7334,7 @@ function loadSampleData() {
     state.courses.push({
       id: uid('c'), subject: s[0], chapter: s[1], section: s[2],
       original: s[2], name: s[2], video: '',
-      seconds: 0, done: false, doneAt: '', createdAt: Date.now()
+      seconds: 0, done: false, doneAt: '', createdAt: Date.now(), ord: nextCourseOrd()
     });
     added++;
   });
