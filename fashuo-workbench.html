@@ -814,11 +814,25 @@ function coursesByOrd() {
     return x - y;
   });
 }
-/* 复习轮数：允许 0（= 不排复习），上限 6 */
-function planRounds() {
-  const n = Number(state.plan && state.plan.reviewRounds);
-  if (!isFinite(n)) return 3;
+/* 复习轮数：允许 0（= 不排复习），上限 6。
+   传 subject 时优先取该科目手动设置，未设置回落到全局默认值。 */
+function planRounds(subject) {
+  const def = Number(state.plan && state.plan.reviewRounds);
+  let n = isFinite(def) ? def : 3;
+  if (subject != null && state.plan && state.plan.subjectRounds) {
+    const v = state.plan.subjectRounds[String(subject)];
+    if (v !== undefined && v !== null && v !== '' && isFinite(Number(v))) n = Number(v);
+  }
   return Math.max(0, Math.min(6, Math.round(n)));
+}
+/* 当前课程里出现过的科目（按课程录入顺序） */
+function subjectListInCourses() {
+  const seen = [], out = [];
+  coursesByOrd().forEach(function (c) {
+    const s = String(c.subject || '未分类');
+    if (seen.indexOf(s) < 0) { seen.push(s); out.push(s); }
+  });
+  return out;
 }
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, function (m) {
@@ -891,7 +905,7 @@ function defaultState() {
     pdfProg: {},
     restDays: {},
     realPlan: { ids: [], confirmedAt: 0 },
-    plan: { examDate: '', dailyMinutes: 120, sectionMinutes: 25, reviewRounds: 3, fallbackMinutes: 45, crossSubject: false },
+    plan: { examDate: '', dailyMinutes: 120, sectionMinutes: 25, reviewRounds: 3, subjectRounds: {}, fallbackMinutes: 45, crossSubject: false },
     points: { total: 0, log: {}, savedAt: 0, redeem: { spent: 0, log: {}, rules: { ratio: 0.2, dailyMax: 20, refundable: true } } },
     daily: {},
     pinned: {},
@@ -978,6 +992,17 @@ function coerceState(raw) {
     s.plan.sectionMinutes = Number(raw.plan.sectionMinutes) > 0 ? Number(raw.plan.sectionMinutes) : 25;
     const rr = Number(raw.plan.reviewRounds);
     s.plan.reviewRounds = rr >= 0 && rr <= 6 ? Math.round(rr) : 3;
+    /* 每科复习轮次：只保留对象里合法科目名 + 0–6 整数，其它键丢弃，避免脏数据撑爆状态 */
+    s.plan.subjectRounds = {};
+    if (raw.plan.subjectRounds && typeof raw.plan.subjectRounds === 'object') {
+      Object.keys(raw.plan.subjectRounds).forEach(function (k) {
+        const name = String(k || '').trim();
+        if (!name || name.length > 24) return;
+        const v = Number(raw.plan.subjectRounds[k]);
+        if (!isFinite(v)) return;
+        s.plan.subjectRounds[name] = Math.max(0, Math.min(6, Math.round(v)));
+      });
+    }
     s.plan.crossSubject = !!raw.plan.crossSubject;
     const fb = Number(raw.plan.fallbackMinutes);
     s.plan.fallbackMinutes = fb >= 10 && fb <= 180 ? Math.round(fb) : 45;
@@ -1224,7 +1249,21 @@ function wrongData(w) {
   return { kind: w.kind, qid: w.qid, stage: Number(w.stage) || 0, count: Number(w.count) || 0, dueDate: w.dueDate, lastAt: Number(w.lastAt) || 0 };
 }
 function planData(p) {
-  return { examDate: p.examDate || '', dailyMinutes: Number(p.dailyMinutes) || 0, sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject };
+  const sr = {};
+  if (p && p.subjectRounds && typeof p.subjectRounds === 'object') {
+    Object.keys(p.subjectRounds).forEach(function (k) { sr[k] = planRoundsFor(p, k); });
+  }
+  return { examDate: p.examDate || '', dailyMinutes: Number(p.dailyMinutes) || 0, sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, subjectRounds: sr, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject };
+}
+/* 纯函数版（不读 state），供 planData 序列化用 */
+function planRoundsFor(plan, subject) {
+  const def = Number(plan && plan.reviewRounds);
+  let n = isFinite(def) ? def : 3;
+  if (plan && plan.subjectRounds) {
+    const v = plan.subjectRounds[String(subject)];
+    if (v !== undefined && v !== null && v !== '' && isFinite(Number(v))) n = Number(v);
+  }
+  return Math.max(0, Math.min(6, Math.round(n)));
 }
 function metaData(m) {
   return {
@@ -2194,22 +2233,24 @@ function recommendToday() {
 
 /* ---------- 计划 ---------- */
 /* 严格轮次门禁：第 r 轮全部完成之前，任何课都不能进入第 r+1 轮。 */
-function roundGate() {
-  const rounds = Math.max(1, Number(state.plan.reviewRounds) || 3);
-  const doneCourses = state.courses.filter(function (c) { return c.done; });
+function roundGate(subject) {
+  const scoped = state.courses.filter(function (c) { return c.done && (subject == null || String(c.subject || '未分类') === String(subject)); });
+  const rounds = subject == null
+    ? Math.max(1, state.courses.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0) || planRounds())
+    : Math.max(1, planRounds(subject));
   const empty = { rounds: rounds, round: 0, remaining: 0, allowed: 0, doneCourses: 0, lockedRounds: rounds, note: '' };
-  if (!doneCourses.length) return Object.assign({}, empty, { note: '先标记课程「已完成」，复习轮次才会开始' });
+  if (!scoped.length) return Object.assign({}, empty, { note: '先标记课程「已完成」，复习轮次才会开始' });
   const reviewedOf = function (c) { return Math.max(0, Number(c.reviewed) || 0); };
   let round = rounds;
   for (let r = 1; r <= rounds; r++) {
-    if (doneCourses.some(function (c) { return reviewedOf(c) < r; })) { round = r; break; }
+    if (scoped.some(function (c) { return reviewedOf(c) < r; })) { round = r; break; }
   }
-  const remaining = doneCourses.filter(function (c) { return reviewedOf(c) < round; }).length;
-  const minDone = Math.min.apply(null, doneCourses.map(reviewedOf));
+  const remaining = scoped.filter(function (c) { return reviewedOf(c) < round; }).length;
+  const minDone = Math.min.apply(null, scoped.map(reviewedOf));
   const allowed = Math.min(rounds, minDone + 1);
   return {
     rounds: rounds, round: round, remaining: remaining, allowed: allowed,
-    doneCourses: doneCourses.length, lockedRounds: Math.max(0, rounds - allowed),
+    doneCourses: scoped.length, lockedRounds: Math.max(0, rounds - allowed),
     note: remaining ? ('第 ' + round + ' 轮还差 ' + remaining + ' 节') : ''
   };
 }
@@ -2231,11 +2272,13 @@ function taskList() {
   const ordered = coursesByOrd();
   const learn = ordered.filter(function (c) { return !c.done; })
     .map(function (c) { return { cid: c.id, subject: c.subject, kind: 'learn', round: 0, ord: Number(c.ord) || 0 }; });
-  const rounds = planRounds();
   const review = [];
-  for (let r = 1; r <= rounds; r++) {
+  /* 每科轮次独立：按科目取 planRounds(subject)，0 = 该科不排复习 */
+  const maxRounds = ordered.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0);
+  for (let r = 1; r <= maxRounds; r++) {
     ordered.forEach(function (c) {
       if (!c.done) return;
+      if (planRounds(c.subject) < r) return;
       if ((Number(c.reviewed) || 0) < r) review.push({ cid: c.id, subject: c.subject, kind: 'review', round: r, ord: Number(c.ord) || 0 });
     });
   }
@@ -2274,7 +2317,7 @@ function planQueue() {
   const t = taskList();
   const useCross = !!state.plan.crossSubject;
   let q = useCross ? interleaveBySubject(t.learn) : t.learn;
-  const rounds = planRounds();
+  const rounds = t.review.reduce(function (m, x) { return Math.max(m, x.round); }, 0);
   for (let r = 1; r <= rounds; r++) {
     const seg = t.review.filter(function (x) { return x.round === r; });
     q = q.concat(useCross ? interleaveBySubject(seg) : seg);
@@ -2518,13 +2561,19 @@ function planInfo() {
     return a + (c ? courseMinutes(c).min : fallbackMin);
   }, 0);
   const rounds = planRounds();
+  const reviewTotal = state.courses.reduce(function (a, c) { return a + planRounds(c.subject); }, 0);
+  const perSubject = subjectListInCourses().map(function (s) {
+    const n = state.courses.filter(function (c) { return String(c.subject || '未分类') === s; }).length;
+    const r = planRounds(s);
+    return { subject: s, courses: n, rounds: r, total: n * r };
+  });
   return {
     exam: exam, daysLeft: daysLeft, remaining: remaining, quota: quota,
     expired: expired,
     noCourses: state.courses.length === 0,
-    noRounds: rounds === 0,
-    reviewTotal: rounds * state.courses.length,
-    rounds: rounds,
+    noRounds: reviewTotal === 0,
+    reviewTotal: reviewTotal,
+    rounds: rounds, perSubject: perSubject,
     capacity: capacity, dailyMinutes: state.plan.dailyMinutes,
     sectionMinutes: state.plan.sectionMinutes,
     todayDone: todayDone,
@@ -2537,24 +2586,71 @@ function planInfo() {
     gate: roundGate()
   };
 }
-/* 按天切分任务队列；today 用实际完成数，其余天按目标推进。
-   info 可传入以避免 planInfo ↔ scheduleRows 互相递归。 */
+/* 按科目分队列：学习任务（按 ord）在前，随后第 1..R 轮复习（R 为该科轮次） */
+function subjectQueues() {
+  const bySub = new Map();
+  coursesByOrd().forEach(function (c) {
+    const s = String(c.subject || '未分类');
+    if (!bySub.has(s)) bySub.set(s, []);
+    bySub.get(s).push(c);
+  });
+  const q = new Map();
+  bySub.forEach(function (list, s) {
+    const arr = [];
+    list.forEach(function (c) {
+      if (!c.done) arr.push({ cid: c.id, subject: s, kind: 'learn', round: 0, ord: Number(c.ord) || 0 });
+    });
+    const R = planRounds(s);
+    for (let r = 1; r <= R; r++) {
+      list.forEach(function (c) {
+        if (!c.done) return;
+        if ((Number(c.reviewed) || 0) < r) arr.push({ cid: c.id, subject: s, kind: 'review', round: r, ord: Number(c.ord) || 0 });
+      });
+    }
+    if (arr.length) q.set(s, arr);
+  });
+  return q;
+}
+/* 按天切分：每天最多排 2 个科目，任务在该科内部严格按课程录入顺序推进。 */
 function scheduleRows(info) {
   info = info || planInfo();
   const rows = [];
   if (!info.exam) return rows;
   const today = todayStr();
   if (diffDays(today, info.exam) <= 0) return rows;   /* 考试日已到/已过：无法排课 */
-  let queue = planQueue();
+  const queues = subjectQueues();
   const fb = info.fallbackMinutes;
+  let remaining = 0;
+  queues.forEach(function (arr) { remaining += arr.length; });
   for (let i = 0; i < 30; i++) {
     const d = addDays(today, i);
     const left = diffDays(d, info.exam);
     if (left <= 0) break;
     const isToday = i === 0;
     const isRest = !!(state.restDays && state.restDays[d]);
-    const target = isRest ? 0 : (queue.length ? Math.max(1, Math.ceil(queue.length / Math.max(1, left))) : 0);
-    const take = isRest ? [] : queue.slice(0, target);
+    const target = isRest || !remaining ? 0 : Math.max(1, Math.ceil(remaining / Math.max(1, left)));
+    const take = [];
+    if (target > 0) {
+      /* 候选科目：还有任务的，按「剩余任务多 → 首任务 ord 小」排序，每天最多取 2 科 */
+      const cands = [];
+      queues.forEach(function (arr, s) {
+        if (arr.length) cands.push({ s: s, n: arr.length, ord: arr[0].ord });
+      });
+      cands.sort(function (a, b) { return b.n - a.n || a.ord - b.ord; });
+      const picks = cands.slice(0, 2);
+      let budget = Math.min(target, remaining);
+      let guard = 0;
+      while (budget > 0 && guard++ < 500) {
+        let moved = false;
+        for (let p = 0; p < picks.length && budget > 0; p++) {
+          const arr = queues.get(picks[p].s);
+          if (!arr || !arr.length) continue;
+          take.push(arr.shift());
+          budget--; remaining--; moved = true;
+        }
+        if (!moved) break;
+      }
+    }
     const actual = tasksDoneOn(d);
     const subjects = Array.from(new Set(take.map(function (t) { return t.subject; })));
     const estMinutes = take.reduce(function (a, t) {
@@ -2582,8 +2678,6 @@ function scheduleRows(info) {
       }),
       rest: isRest
     });
-    /* 按「计划」推进：今天没完成的任务留给状态提示（落后），不在明天重复占用同一节 */
-    queue = queue.slice(Math.min(queue.length, target));
   }
   /* 第二遍：连续段的每一天都标 singleStrict（含段尾那天，靠后一天反推） */
   rows.forEach(function (r, i) {
@@ -2933,9 +3027,9 @@ function lessonRow(c) {
   const cm = courseMinutes(c);
   meta.push('<button class="badge ' + (cm.estimated ? 'amber' : '') + '" data-act="edit-min" data-id="' + c.id + '" title="点击修改预计时长">' +
     cm.min + ' 分钟' + (cm.estimated ? '·估算' : '') + '</button>');
-  const rounds = planRounds();
+  const rounds = planRounds(c.subject);
   const doneRounds = Math.min(rounds, Number(c.reviewed) || 0);
-  const gate = roundGate();
+  const gate = roundGate(c.subject);
   const nextLocked = c.done && doneRounds < rounds && (doneRounds + 1) > gate.allowed;
   const reviewBadge = (rounds > 0 && doneRounds)
     ? '<span class="badge ' + (doneRounds >= rounds ? 'green' : 'amber') + '">第 ' + doneRounds + ' 轮已完成</span> <span class="badge">复习 ' + doneRounds + '/' + rounds + '</span>'
@@ -3595,12 +3689,13 @@ function toggleCourseDone(c) {
   return !!c.done;
 }
 function completeCourseRound(c, round) {
-  const rounds = Math.max(1, Number(state.plan.reviewRounds) || 3);
+  const rounds = planRounds(c.subject);
   const cur = Number(c.reviewed) || 0;
   if (!c.done) { toast('先标记「已完成」再复习', 'warn'); return false; }
+  if (rounds === 0) { toast('「' + (c.subject || '未分类') + '」的复习轮次设为 0，不排复习', 'warn'); return false; }
   if (cur >= rounds) { toast('这门课已完成 ' + rounds + ' 轮复习'); return false; }
   const want = Math.min(rounds, Math.max(cur + 1, Number(round) || cur + 1));
-  const gate = roundGate();
+  const gate = roundGate(c.subject);
   if (want > gate.allowed) { toast('第 ' + want + ' 轮还没解锁：' + gate.note, 'warn'); return false; }
   c.reviewed = want;
   c.reviewLog = Array.isArray(c.reviewLog) ? c.reviewLog : [];
@@ -3720,9 +3815,11 @@ function viewPlan() {
 
   const lastTaskRow = rows.filter(function (r) { return r.tasks.length; }).slice(-1)[0];
   const reviewSummary = (state.courses.length && plan.exam && !plan.expired)
-    ? '<p class="help" style="margin-top:8px">排课口径：复习总量 = <b>' + plan.rounds + ' 轮 × ' + state.courses.length + ' 门 = ' + plan.reviewTotal + ' 项</b>' +
+    ? '<p class="help" style="margin-top:8px">排课口径：复习总量 = <b>' +
+      plan.perSubject.filter(function (x) { return x.total > 0; }).map(function (x) { return x.subject + ' ' + x.rounds + ' 轮 × ' + x.courses + ' 门'; }).join(' + ') +
+      ' = ' + plan.reviewTotal + ' 项</b>' +
       '（已复习 ' + Math.max(0, plan.reviewTotal - plan.reviewTasks) + ' 项，剩余 ' + plan.reviewTasks + ' 项），加上待学习 ' + plan.learnTasks + ' 项，共 ' + plan.pendingTasks + ' 项待排；' +
-      '在「今天 → 考试前一天」的 ' + Math.max(0, plan.daysLeft || 0) + ' 天里均摊，每天 ' + plan.quota + ' 项。' +
+      '在「今天 → 考试前一天」的 ' + Math.max(0, plan.daysLeft || 0) + ' 天里均摊，每天 ' + plan.quota + ' 项，<b>每天最多排 2 个科目</b>。' +
       (lastTaskRow ? '按此推进，最后一批安排在 <b>' + fmtDateCN(lastTaskRow.date) + '</b>，' + (plan.exam ? '早于/等于考试日 ' + fmtDateCN(plan.exam) + '。' : '') : '') +
       '没有设置任何「每日最少复习时长」限制。</p>'
     : '';
@@ -3786,7 +3883,16 @@ function viewPlan() {
         '<label class="field">考试日期<input type="date" id="planExam" value="' + esc(state.plan.examDate) + '"></label>' +
         '<label class="field">每日可用学习时间（分钟）<input type="number" id="planDaily" min="10" step="10" value="' + state.plan.dailyMinutes + '"></label>' +
         '<label class="field">每节课预估时长（分钟）<input type="number" id="planSection" min="5" step="5" value="' + state.plan.sectionMinutes + '"></label>' +
-        '<label class="field">计划复习几轮（0–6，0 = 不排复习）<input type="number" id="planRounds" min="0" max="6" step="1" value="' + planRounds() + '"></label>' +
+        '<label class="field">默认复习轮次（未单独设置的科目用它；0 = 不排复习）<input type="number" id="planRounds" min="0" max="6" step="1" value="' + planRounds() + '"></label>' +
+        '<div class="field full"><span class="small muted">各科目复习轮次（0–6，0 = 该科不排复习；留空则用上面的默认值）</span>' +
+          (plan.perSubject.length
+            ? '<div class="form-grid" style="margin-top:6px">' + plan.perSubject.map(function (x) {
+                const has = state.plan.subjectRounds && state.plan.subjectRounds[x.subject] !== undefined;
+                return '<label class="field">' + esc(x.subject) + '（' + x.courses + ' 门）' +
+                  '<input type="number" data-subj-rounds="' + esc(x.subject) + '" min="0" max="6" step="1" placeholder="默认 ' + planRounds() + '" value="' + (has ? x.rounds : '') + '"></label>';
+              }).join('') + '</div>'
+            : '<p class="help" style="margin:4px 0 0">先在「课程」页录入课程，这里才会出现科目。</p>') +
+        '</div>' +
         '<label class="field">时长未知时按（分钟）<input type="number" id="planFallback" min="10" max="180" step="5" value="' + plan.fallbackMinutes + '"></label>' +
         '<label class="row small" style="gap:6px;align-items:center;margin-top:4px"><input type="checkbox" id="planCross"' + (state.plan.crossSubject ? ' checked' : '') + '> 科目交替排课（默认关闭：严格按课程录入顺序排）</label>' +
         '<div class="field" style="justify-content:flex-end"><button class="btn primary" type="submit">保存计划</button></div>' +
@@ -3871,15 +3977,17 @@ function reminderCard() {
 
 /* ---------- 复习提醒 ---------- */
 function reviewInfo() {
-  const rounds = Math.max(1, Number(state.plan.reviewRounds) || 3);
   const doneCourses = state.courses.filter(function (c) { return c.done; });
+  /* 每科轮次可能不同：总轮数取各科最大值；每轮的「应复习门数」只统计该科轮次 >= r 的课 */
+  const rounds = Math.max(1, doneCourses.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0) || planRounds());
   const rows = [];
   for (let r = 1; r <= rounds; r++) {
-    const ok = doneCourses.filter(function (c) { return (Number(c.reviewed) || 0) >= r; }).length;
-    rows.push({ r: r, ok: ok, total: doneCourses.length, pct: doneCourses.length ? Math.round(ok * 100 / doneCourses.length) : 0 });
+    const pool = doneCourses.filter(function (c) { return planRounds(c.subject) >= r; });
+    const ok = pool.filter(function (c) { return (Number(c.reviewed) || 0) >= r; }).length;
+    rows.push({ r: r, ok: ok, total: pool.length, pct: pool.length ? Math.round(ok * 100 / pool.length) : 0 });
   }
-  const cur = rows.filter(function (x) { return x.ok < x.total; })[0] || rows[rows.length - 1] || { r: 1 };
-  const pending = doneCourses.filter(function (c) { return (Number(c.reviewed) || 0) < cur.r; });
+  const cur = rows.filter(function (x) { return x.total > 0 && x.ok < x.total; })[0] || rows[rows.length - 1] || { r: 1 };
+  const pending = doneCourses.filter(function (c) { return planRounds(c.subject) >= cur.r && (Number(c.reviewed) || 0) < cur.r; });
   return { rounds: rounds, doneCourses: doneCourses, rows: rows, current: cur.r, pending: pending };
 }
 function reviewRoundsCard() {
@@ -4152,13 +4260,13 @@ document.addEventListener('click', function (e) {
     }
     case 'review-round-all': {
       const r = Number(el.dataset.round) || 1;
-      const rounds = Math.max(1, Number(state.plan.reviewRounds) || 3);
       const gate = roundGate();
       if (r > gate.allowed) { toast('第 ' + r + ' 轮还没解锁：' + gate.note, 'warn'); break; }
-      const goal = Math.min(rounds, r);
       let n = 0;
       state.courses.forEach(function (c) {
         if (!c.done) return;
+        const goal = Math.min(planRounds(c.subject), r);   /* 每科轮次不同：不会超过该科上限 */
+        if (goal <= 0) return;
         const cur = Number(c.reviewed) || 0;
         if (cur >= goal) return;
         c.reviewed = goal;
@@ -5090,6 +5198,17 @@ function submitPlan() {
   state.plan.dailyMinutes = daily;
   state.plan.sectionMinutes = section;
   state.plan.reviewRounds = roundsInput >= 0 && roundsInput <= 6 ? Math.round(roundsInput) : 3;
+  /* 各科轮次：读取每个 data-subj-rounds 输入；留空 = 回落到默认值（从 subjectRounds 删除该科） */
+  const sr = {};
+  document.querySelectorAll('input[data-subj-rounds]').forEach(function (el) {
+    const s = el.getAttribute('data-subj-rounds');
+    const raw = String(el.value == null ? '' : el.value).trim();
+    if (!raw) return;
+    const n = Number(raw);
+    if (!isFinite(n)) return;
+    sr[s] = Math.max(0, Math.min(6, Math.round(n)));
+  });
+  state.plan.subjectRounds = sr;
   state.plan.fallbackMinutes = fallback >= 10 && fallback <= 180 ? Math.round(fallback) : 45;
   state.plan.crossSubject = cross;
   save(true);
