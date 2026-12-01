@@ -512,7 +512,8 @@ html[data-theme="dark"] .opt{color:#c2cbdb}
   .nav{gap:2px;justify-content:space-between}
   .save-state{display:none}
   .theme-btn .theme-name{display:none}
-  .theme-btn{padding:6px}
+  .subj-pick{max-width:96px;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font-size:12px}
+.theme-btn{padding:6px}
   .view{padding:16px 12px 80px}
   .cols-4,.cols-3{grid-template-columns:1fr 1fr}
   .card{padding:14px;border-radius:14px}
@@ -654,12 +655,14 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb{background:#33404f}
 html[data-theme="warm"] ::-webkit-scrollbar-thumb{background:#d9cbb4}
 html[data-theme="dark"] .empty{background:transparent}
 /* 主题切换按钮 */
+.subj-pick{max-width:96px;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font-size:12px}
 .theme-btn{width:auto;min-width:34px;padding:0 11px;border-radius:999px;display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink2)}
 .theme-btn:hover{color:var(--brand)}
 .theme-btn .dot{width:11px;height:11px;border-radius:50%;background:var(--brand);box-shadow:0 0 0 3px var(--brand-soft);flex:none}
 .theme-btn .theme-name{white-space:nowrap}
 @media (max-width:640px){
-  .theme-btn{padding:0 9px;gap:0}
+  .subj-pick{max-width:96px;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font-size:12px}
+.theme-btn{padding:0 9px;gap:0}
   .theme-btn .theme-name{display:none}
 }
 /* 暗色/暖色下的进度条轨道与 hero 光晕 */
@@ -731,6 +734,43 @@ const STORE_KEY = 'fashuo.workbench.v1';
 const FASHUO_SUBJECTS = ['刑法', '民法', '法理学', '宪法', '中国法制史'];
 const EXTRA_SUBJECTS = ['英语', '政治'];
 const SUBJECTS = FASHUO_SUBJECTS.concat(EXTRA_SUBJECTS);
+
+/* 固定 7 个科目：id 稳定、名称可改（改名只改 name，引用走 id） */
+const FIXED_SUBJECTS = [
+  { id: 's1', name: '英语' }, { id: 's2', name: '政治' }, { id: 's3', name: '刑法' },
+  { id: 's4', name: '民法' }, { id: 's5', name: '宪法' }, { id: 's6', name: '法制史' },
+  { id: 's7', name: '法理学' }
+];
+function subjectDefs() {
+  const arr = (state && state.subjects) || [];
+  return arr.length ? arr : FIXED_SUBJECTS;
+}
+function subjectNames() { return subjectDefs().map(function (x) { return x.name; }); }
+function subjectIdByName(name) {
+  let id = '';
+  subjectDefs().forEach(function (x) { if (x.name === name) id = x.id; });
+  return id;
+}
+function subjectNameById(id) {
+  let name = '';
+  subjectDefs().forEach(function (x) { if (x.id === id) name = x.name; });
+  return name;
+}
+/* 课程与科目 id 双向对齐：有 id 用 id 的名字覆盖 subject；没有 id 按名字补 */
+function alignCourseSubject(c) {
+  if (!c) return;
+  if (c.subjectId && subjectNameById(c.subjectId)) { c.subject = subjectNameById(c.subjectId); return; }
+  const id = subjectIdByName(c.subject || '');
+  c.subjectId = id || '';
+}
+function ensureCourseSubjectLinks() {
+  (state.courses || []).forEach(alignCourseSubject);
+}
+function subjectPickOptions(sel) {
+  return '<option value="">未分类</option>' + subjectDefs().map(function (x) {
+    return '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(x.name) + '</option>';
+  }).join('');
+}
 const INTERVALS = [1, 2, 4, 7, 15, 30];          // 艾宾浩斯复习间隔（天）
 const KIND_LABEL = { real: '真题' };
 const TAB_LABEL = {
@@ -900,6 +940,7 @@ function fmtClock(sec) {
 function defaultState() {
   return {
     v: 1,
+    subjects: FIXED_SUBJECTS.map(function (x) { return { id: x.id, name: x.name }; }),
     courses: [],
     questions: { real: [] },
     scores: [],
@@ -941,6 +982,22 @@ function coerceState(raw) {
   const s = defaultState();
   if (!raw || typeof raw !== 'object') return s;
   if (Array.isArray(raw.courses)) s.courses = raw.courses.filter(c => c && typeof c === 'object');
+  /* 固定 7 个科目：按 id 合并用户改过的名字；空名/重名回退默认名 */
+  if (Array.isArray(raw.subjects)) {
+    const byId = {};
+    raw.subjects.forEach(function (x) {
+      if (!x || !x.id) return;
+      byId[String(x.id)] = String(x.name || '').trim().slice(0, 12);
+    });
+    s.subjects = FIXED_SUBJECTS.map(function (d) {
+      return { id: d.id, name: byId[d.id] || d.name };
+    });
+    const seen = {};
+    s.subjects.forEach(function (x, i) {
+      if (!x.name || seen[x.name]) x.name = FIXED_SUBJECTS[i].name;
+      seen[x.name] = 1;
+    });
+  }
   /* 成绩记录：日期 + 得分，按日期升序保存 */
   if (Array.isArray(raw.scores)) {
     s.scores = raw.scores.filter(function (r) {
@@ -1018,6 +1075,7 @@ function coerceState(raw) {
     c.ord = isFinite(o) && o > 0 ? o : i + 1;
     c.seconds = Number(c.seconds) || 0;
     c.done = !!c.done;
+    alignCourseSubject(c);
     return c;
   }).sort(function (a, b) { return (a.ord || 0) - (b.ord || 0); });
   if (raw.daily && typeof raw.daily === 'object') s.daily = raw.daily;
@@ -1261,7 +1319,8 @@ function planData(p) {
   if (p && p.subjectRounds && typeof p.subjectRounds === 'object') {
     Object.keys(p.subjectRounds).forEach(function (k) { sr[k] = planRoundsFor(p, k); });
   }
-  return { examDate: p.examDate || '', sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, subjectRounds: sr, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject };
+  return { examDate: p.examDate || '', sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, subjectRounds: sr, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject,
+    subjects: subjectDefs().map(function (x) { return { id: x.id, name: x.name }; }) };
 }
 /* 纯函数版（不读 state），供 planData 序列化用 */
 function planRoundsFor(plan, subject) {
@@ -1380,7 +1439,17 @@ function applyRemote(records, m) {
     if (r.kind === 'course') { upsertCourse(r.id, r.data || {}); changed++; }
     else if (r.kind === 'q:exercise' || r.kind === 'q:real') { upsertQuestion(r.kind.slice(2), r.id, r.data || {}); changed++; }
     else if (r.kind === 'wrong') { upsertWrong(r.data.kind, r.data.qid, r.data || {}); changed++; }
-    else if (r.kind === 'plan') { state.plan = Object.assign({}, state.plan, r.data || {}); changed++; }
+    else if (r.kind === 'plan') {
+      state.plan = Object.assign({}, state.plan, r.data || {});
+      /* 科目名称随计划记录一起同步：另一台设备改名后这里跟着变 */
+      if (Array.isArray(r.data && r.data.subjects)) {
+        const byId = {};
+        r.data.subjects.forEach(function (x) { if (x && x.id) byId[String(x.id)] = String(x.name || '').trim().slice(0, 12); });
+        state.subjects = FIXED_SUBJECTS.map(function (d) { return { id: d.id, name: byId[d.id] || d.name }; });
+        ensureCourseSubjectLinks();
+      }
+      changed++;
+    }
     else if (r.kind === 'points') {
       /* 快照按计划日合并：同一计划日取 settledAt 较新的；总额重算 */
       const remote = (r.data && r.data.log) || {};
@@ -2300,35 +2369,34 @@ function interleaveBySubject(tasks) {
     groups.get(t.subject).push(t);
   });
   const out = [];
-  let last = '';
+  let last = null;
   for (let guard = 0; guard < 5000 && out.length < tasks.length; guard++) {
-    let best = '';
+    let best = null;
     groups.forEach(function (g, k) {
       if (!g.length) return;
       if (k === last) return;
-      if (!best || g.length > groups.get(best).length) best = k;
+      if (best === null || g.length > groups.get(best).length) best = k;
     });
-    if (!best) {
+    if (best === null) {
       /* 只剩同一科目：取剩余最多者（无法再避免相邻） */
-      groups.forEach(function (g, k) { if (g.length && (!best || g.length > groups.get(best).length)) best = k; });
+      groups.forEach(function (g, k) { if (g.length && (best === null || g.length > groups.get(best).length)) best = k; });
     }
-    if (!best) break;
+    if (best === null) break;
     const t = groups.get(best).shift();
     out.push(t);
     last = t.subject;
   }
   return out;
 }
-/* 排课顺序（默认）：严格按课程录入顺序——先全部学习任务，再第 1 轮学习、第 2 轮…
-   若 state.plan.crossSubject 打开，则在每一段内部按科目交替（会打乱顺序）。 */
+/* 排课顺序：学习阶段（按科目交叉、同科按 ord）→ 第 1 轮复习 → 第 2 轮复习… */
 function planQueue() {
   const t = taskList();
-  const useCross = !!state.plan.crossSubject;
-  let q = useCross ? interleaveBySubject(t.learn) : t.learn;
+  /* 两个科目按天交叉：学习阶段、每轮复习阶段内部都按科目交替（同科内部仍按 ord） */
+  let q = interleaveBySubject(t.learn);
   const rounds = t.review.reduce(function (m, x) { return Math.max(m, x.round); }, 0);
   for (let r = 1; r <= rounds; r++) {
     const seg = t.review.filter(function (x) { return x.round === r; });
-    q = q.concat(useCross ? interleaveBySubject(seg) : seg);
+    q = q.concat(interleaveBySubject(seg));
   }
   return q;
 }
@@ -2625,10 +2693,9 @@ function scheduleRows(info) {
   if (!info.exam) return rows;
   const today = todayStr();
   if (diffDays(today, info.exam) <= 0) return rows;   /* 考试日已到/已过：无法排课 */
-  const queues = subjectQueues();
+  const queue = planQueue();   /* 先学完全部学习任务，再按学习轮次复习；队列内部按科目交替 */
   const fb = info.fallbackMinutes;
-  let remaining = 0;
-  queues.forEach(function (arr) { remaining += arr.length; });
+  let remaining = queue.length;
   /* 排课跨度：从今天到考试前一天（最多 400 天，避免极端数据卡死） */
   const maxDays = Math.min(400, Math.max(1, Number(info.daysLeft) || 1));
   for (let i = 0; i < maxDays; i++) {
@@ -2640,24 +2707,21 @@ function scheduleRows(info) {
     const target = isRest || !remaining ? 0 : Math.max(1, Math.ceil(remaining / Math.max(1, left)));
     const take = [];
     if (target > 0) {
-      /* 候选科目：还有任务的，按「剩余任务多 → 首任务 ord 小」排序，每天最多取 2 科 */
-      const cands = [];
-      queues.forEach(function (arr, s) {
-        if (arr.length) cands.push({ s: s, n: arr.length, ord: arr[0].ord });
-      });
-      cands.sort(function (a, b) { return b.n - a.n || a.ord - b.ord; });
-      const picks = cands.slice(0, 2);
+      /* 按全局队列顺序取任务（先学后复习）；每天最多 2 个科目，遇到第三个科目就往后找 */
+      const used = {};
       let budget = Math.min(target, remaining);
       let guard = 0;
-      while (budget > 0 && guard++ < 500) {
-        let moved = false;
-        for (let p = 0; p < picks.length && budget > 0; p++) {
-          const arr = queues.get(picks[p].s);
-          if (!arr || !arr.length) continue;
-          take.push(arr.shift());
-          budget--; remaining--; moved = true;
+      while (budget > 0 && queue.length && guard++ < 2000) {
+        let idx = -1;
+        for (let k = 0; k < queue.length; k++) {
+          const sj = queue[k].subject;
+          if (used[sj] || Object.keys(used).length < 2) { idx = k; break; }
         }
-        if (!moved) break;
+        if (idx < 0) break;
+        const t = queue.splice(idx, 1)[0];
+        used[t.subject] = 1;
+        take.push(t);
+        budget--; remaining--;
       }
     }
     const actual = tasksDoneOn(d);
@@ -2835,8 +2899,9 @@ let pendingRenderWhileEditing = false;
 function render() {
   /* 学习轮次输入框正在编辑时先不重绘，避免同步/轮询把刚输入的值刷掉 */
   const ae = document.activeElement;
-  if (ae && ae.closest && ae.closest('form[data-form="rounds"]')) { pendingRenderWhileEditing = true; return; }
+  if (ae && ae.closest && (ae.closest('form[data-form="rounds"]') || ae.closest('form[data-form="subjects"]'))) { pendingRenderWhileEditing = true; return; }
   pendingRenderWhileEditing = false;
+  ensureCourseSubjectLinks();
   applyTitle();
   applyTheme();
   refreshPointsChip();
@@ -3056,6 +3121,7 @@ function lessonRow(c) {
       '<div class="o">原始：' + esc(c.original) + (meta.length ? '　' + meta.join(' ') : '') + '</div>' +
     '</div>' +
     '<div class="acts">' +
+      '<select class="subj-pick" data-classify="' + c.id + '" title="手动分类到 7 个科目之一">' + subjectPickOptions(c.subjectId) + '</select>' +
       (c.done && doneRounds < rounds ? '<button class="btn sm" data-act="review-course" data-id="' + c.id + '"' + (nextLocked ? ' title="' + esc(gate.note) + '"' : '') + '>' + (nextLocked ? '学习（未解锁）' : '学习 +1') + '</button>' : '') +
       '<button class="btn sm ghost" data-act="done" data-id="' + c.id + '">' + (c.done ? '取消完成' : '标记完成') + '</button>' +
       '<button class="btn sm ghost" data-act="rename" data-id="' + c.id + '">改名</button>' +
@@ -3110,6 +3176,16 @@ function viewCourses() {
     });
   }
 
+  const subjectsCard =
+    '<form class="card" data-form="subjects"><div class="section-title"><h2>科目管理</h2>' +
+      '<span class="badge">固定 7 个科目</span><span class="spacer"></span>' +
+      '<button class="btn primary" type="submit">保存科目名称</button></div>' +
+      '<div class="form-grid">' + subjectDefs().map(function (x, i) {
+        return '<label class="field">科目 ' + (i + 1) +
+          '<input type="text" maxlength="12" data-subject-name="' + x.id + '" value="' + esc(x.name) + '"></label>';
+      }).join('') + '</div>' +
+      '<p class="help">改名后，归到该科目的课程、打卡记录、真题与学习轮次会一起换成新名称；7 个科目之间不能重名。</p>' +
+    '</form>';
   const plan0 = planInfo();
   const roundsCard =
     '<form class="card" data-form="rounds"><div class="section-title"><h2>学习轮次</h2>' +
@@ -3147,6 +3223,7 @@ function viewCourses() {
     '<div class="tree">' + treeHTML + '</div>' +
     '</div>' +
     roundsCard +
+    subjectsCard +
     '</div>';
 }
 
@@ -4583,6 +4660,7 @@ document.addEventListener('submit', function (e) {
   else if (t === 'importdata') submitImportData();
   else if (t === 'bulkrename') submitBulkRename(f);
   else if (t === 'rounds') submitRoundSettings();
+  else if (t === 'subjects') submitSubjectRenames();
 });
 
 document.addEventListener('input', function (e) {
@@ -4658,6 +4736,18 @@ document.addEventListener('change', function (e) {
   onFilterChange(el);
 });
 document.addEventListener('change', function (e) {
+  const pick = e.target.closest ? e.target.closest('[data-classify]') : null;
+  if (pick) {
+    const c = findCourse(pick.dataset.classify);
+    if (c) {
+      c.subjectId = pick.value || '';
+      c.subject = c.subjectId ? subjectNameById(c.subjectId) : '未分类';
+      save(true);
+      render();
+      toast('已归到「' + (c.subject || '未分类') + '」', 'ok');
+    }
+    return;
+  }
   const cb = e.target.closest ? e.target.closest('[data-qcheck]') : null;
   if (!cb) return;
   const kind = cb.dataset.kind, id = cb.dataset.id;
@@ -5022,7 +5112,7 @@ function openCourseModal() {
         '<div class="row" style="justify-content:flex-end;margin-top:-8px"><button class="btn sm ghost" type="button" data-act="course-parts">按分P生成</button></div>' +
         '<div class="form-grid">' +
           '<label class="field">课程名称（可选）<input type="text" id="cName" placeholder="留空自动生成"></label>' +
-          '<label class="field">科目（可选）<input type="text" id="cSubject" list="subjList" placeholder="如 刑法" autocomplete="off"></label>' +
+          '<label class="field">科目（可选，之后也能在课程列表里改）<select id="cSubject">' + subjectPickOptions('') + '</select></label>' +
         '</div>' +
         '<details class="morebox">' +
           '<summary>章 / 节（可选，默认「未分章 / 未分节」）</summary>' +
@@ -5055,7 +5145,8 @@ function markReviewOnly(c) {
   return c;
 }
 async function submitCourse() {
-  const subject = fieldVal('cSubject') || '未分类';
+  const subjectSel = fieldVal('cSubject');
+  const subject = subjectSel ? (subjectNameById(subjectSel) || '未分类') : '未分类';
   const chapter = fieldVal('cChapter') || '未分章';
   const sectionField = fieldVal('cSection');
   const nameField = fieldVal('cName');
@@ -5103,7 +5194,8 @@ async function submitCourse() {
       if (mins > 0) src = 'text';
     }
     state.courses.push(markReviewOnly({
-      id: uid('c'), subject: subject, chapter: chapter, section: section,
+      id: uid('c'), subject: subject, subjectId: (typeof subjectSel === 'string' && subjectSel) ? subjectSel : (subjectIdByName(subject) || ''),
+      chapter: chapter, section: section,
       original: p.name || section, name: name, video: p.url || '',
       seconds: 0, done: false, doneAt: '', createdAt: Date.now(), ord: nextCourseOrd(),
       minutes: mins > 0 ? clamp(mins, 1, 600) : 0,
@@ -5268,6 +5360,58 @@ function submitPlan() {
 }
 
 /* 课程页：学习轮次 + 兜底时长（排课三输入中的「学习轮次」入口） */
+function submitSubjectRenames() {
+  const inputs = Array.prototype.slice.call(document.querySelectorAll('[data-subject-name]'));
+  if (!inputs.length) { toast('没有可保存的科目', 'warn'); return; }
+  const map = {};
+  const errs = [];
+  inputs.forEach(function (el) {
+    const id = el.dataset.subjectName;
+    const name = String(el.value || '').trim();
+    if (!name) { errs.push('科目名称不能为空'); return; }
+    if (name.length > 12) errs.push('「' + name + '」超过 12 个字');
+    map[id] = { old: subjectNameById(id), name: name };
+  });
+  if (errs.length) { toast(errs[0], 'warn'); return; }
+  const seen = {};
+  Object.keys(map).forEach(function (id) {
+    const nm = map[id].name;
+    if (seen[nm]) errs.push('科目名称不能重复：' + nm);
+    seen[nm] = 1;
+  });
+  if (errs.length) { toast(errs[0], 'warn'); return; }
+  state.subjects = subjectDefs().map(function (x) {
+    const m = map[x.id];
+    return { id: x.id, name: m ? m.name : x.name };
+  });
+  let moved = 0;
+  state.courses.forEach(function (c) {
+    const m = c.subjectId ? map[c.subjectId] : null;
+    if (m) { if (c.subject !== m.name) moved++; c.subject = m.name; }
+    else alignCourseSubject(c);
+  });
+  Object.keys(map).forEach(function (id) {
+    const m = map[id];
+    if (!m.old || m.old === m.name) return;
+    state.questions.real.forEach(function (q) { if (q.subject === m.old) q.subject = m.name; });
+    if (state.plan.subjectRounds && state.plan.subjectRounds[m.old] !== undefined) {
+      state.plan.subjectRounds[m.name] = state.plan.subjectRounds[m.old];
+      delete state.plan.subjectRounds[m.old];
+    }
+    if (state.pinned[m.old] !== undefined) { state.pinned[m.name] = state.pinned[m.old]; delete state.pinned[m.old]; }
+    Object.keys(state.open || {}).forEach(function (k) {
+      if (k === 's:' + m.old) { state.open['s:' + m.name] = state.open[k]; delete state.open[k]; }
+      else if (k.indexOf('c:' + m.old + '|') === 0) {
+        const rest = k.split('|').slice(1).join('|');
+        state.open['c:' + m.name + '|' + rest] = state.open[k];
+        delete state.open[k];
+      }
+    });
+  });
+  save(true);
+  render();
+  toast('科目名称已保存' + (moved ? '，已同步 ' + moved + ' 门课程' : ''), 'ok');
+}
 function submitRoundSettings() {
   applyRoundInputs(true);   /* 直接读当前 DOM 写进 state，逻辑与边输边存一致 */
   render();
@@ -5344,7 +5488,8 @@ function doCsvImport(text) {
     });
     if (dup) { skipped++; return; }
     state.courses.push(markReviewOnly({
-      id: uid('c'), subject: subject, chapter: chapter, section: section,
+      id: uid('c'), subject: subject, subjectId: (typeof subjectSel === 'string' && subjectSel) ? subjectSel : (subjectIdByName(subject) || ''),
+      chapter: chapter, section: section,
       original: section, name: section, video: video,
       seconds: 0, done: false, doneAt: '', createdAt: Date.now()
     }));
@@ -5888,7 +6033,8 @@ function importParsedFiles() {
     if (dup) { skipped++; return; }
     const mins = Number(meta.minutes) || durationFromName(meta.original || section);
     state.courses.push(markReviewOnly({
-      id: uid('c'), subject: subject, chapter: chapter, section: section,
+      id: uid('c'), subject: subject, subjectId: (typeof subjectSel === 'string' && subjectSel) ? subjectSel : (subjectIdByName(subject) || ''),
+      chapter: chapter, section: section,
       original: section, name: section, video: video,
       seconds: 0, done: false, doneAt: '', createdAt: Date.now(), ord: nextCourseOrd(),
       minutes: mins > 0 ? clamp(Math.round(mins), 1, 600) : 0,
