@@ -767,8 +767,12 @@ function alignCourseSubject(c) {
 function ensureCourseSubjectLinks() {
   (state.courses || []).forEach(alignCourseSubject);
 }
-function subjectPickOptions(sel) {
-  return '<option value="">未分类</option>' + subjectDefs().map(function (x) {
+function subjectPickOptions(sel, allowEmpty) {
+  const canEmpty = allowEmpty !== false;
+  let head = '';
+  if (canEmpty) head += '<option value="">未分类</option>';
+  else if (!sel || !subjectNameById(sel)) head += '<option value="" selected disabled>请选择科目</option>';
+  return head + subjectDefs().map(function (x) {
     return '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(x.name) + '</option>';
   }).join('');
 }
@@ -5353,7 +5357,7 @@ function openCourseModal() {
         '<div class="row" style="justify-content:flex-end;margin-top:-8px"><button class="btn sm ghost" type="button" data-act="course-parts">按分P生成</button></div>' +
         '<div class="form-grid">' +
           '<label class="field">课程名称（可选）<input type="text" id="cName" placeholder="留空自动生成"></label>' +
-          '<label class="field">科目（可选，之后也能在课程列表里改）<select id="cSubject">' + subjectPickOptions('') + '</select></label>' +
+          '<label class="field">科目（必选，只能从 7 个固定科目里选）<select id="cSubject">' + subjectPickOptions('', false) + '</select></label>' +
         '</div>' +
         '<details class="morebox">' +
           '<summary>章 / 节（可选，默认「未分章 / 未分节」）</summary>' +
@@ -5387,7 +5391,11 @@ function markReviewOnly(c) {
 }
 async function submitCourse() {
   const subjectSel = fieldVal('cSubject');
-  const subject = subjectSel ? (subjectNameById(subjectSel) || '未分类') : '未分类';
+  if (!subjectSel || !subjectNameById(subjectSel)) {
+    toast('请先选择科目：只能从课程管理里的 7 个固定科目中选', 'warn');
+    return;
+  }
+  const subject = subjectNameById(subjectSel);
   const chapter = fieldVal('cChapter') || '未分章';
   const sectionField = fieldVal('cSection');
   const nameField = fieldVal('cName');
@@ -5693,6 +5701,7 @@ function openCsvModal() {
     title: '导入 CSV 课程',
     body:
       '<form data-form="csv" class="stack">' +
+        '<label class="field">科目（必选；CSV 里写的科目若不在这 7 个里，就归到这里的科目）<select id="csvSubject">' + subjectPickOptions('', false) + '</select></label>' +
         '<label class="field">选择 CSV 文件<input type="file" id="csvFile" accept=".csv,text/csv,text/plain"></label>' +
         '<label class="field">或直接粘贴 CSV 内容<textarea id="csvText" placeholder="科目,章,节,视频链接\n刑法,第一章 刑法概述,第一节 刑法的解释,https://…\n民法,第一章 民法总则,第一节 民事法律关系," style="min-height:140px"></textarea></label>' +
         '<p class="help">格式：科目,章,节,视频链接（第 4 列可空）。支持带表头、带引号、逗号分隔或 Tab 分隔。重复的科目/章/节会自动跳过。</p>' +
@@ -5704,18 +5713,20 @@ function openCsvModal() {
   });
 }
 function submitCsv() {
+  const defId = fieldVal('csvSubject');
+  if (!defId || !subjectNameById(defId)) { toast('请先选择科目：只能从 7 个固定科目中选', 'warn'); return; }
   const fileEl = document.getElementById('csvFile');
   const file = fileEl && fileEl.files && fileEl.files[0];
   const text = fieldVal('csvText');
   if (file) {
-    file.text().then(function (t) { doCsvImport(t); }).catch(function () { toast('读取文件失败', 'err'); });
+    file.text().then(function (t) { doCsvImport(t, defId); }).catch(function () { toast('读取文件失败', 'err'); });
   } else if (text) {
-    doCsvImport(text);
+    doCsvImport(text, defId);
   } else {
     toast('请选择文件或粘贴 CSV 内容', 'warn');
   }
 }
-function doCsvImport(text) {
+function doCsvImport(text, defSubjectId) {
   let rows = parseCSV(text);
   rows = rows.filter(function (r) { return r.some(function (c) { return String(c || '').trim() !== ''; }); });
   if (!rows.length) { toast('没有解析到任何行', 'warn'); return; }
@@ -5723,7 +5734,9 @@ function doCsvImport(text) {
   if (hasHeader) rows.shift();
   let added = 0, skipped = 0;
   rows.forEach(function (r) {
-    const subject = String(r[0] || '').trim();
+    const rawSub = String(r[0] || '').trim();
+    const sid = subjectIdByName(rawSub) || defSubjectId || '';
+    const subject = subjectNameById(sid) || '';
     const chapter = String(r[1] || '').trim();
     const section = String(r[2] || '').trim();
     const video = String(r[3] || '').trim();
@@ -5733,10 +5746,10 @@ function doCsvImport(text) {
     });
     if (dup) { skipped++; return; }
     state.courses.push(markReviewOnly({
-      id: uid('c'), subject: subject, subjectId: (typeof subjectSel === 'string' && subjectSel) ? subjectSel : (subjectIdByName(subject) || ''),
+      id: uid('c'), subject: subject, subjectId: sid,
       chapter: chapter, section: section,
       original: section, name: section, video: video,
-      seconds: 0, done: false, doneAt: '', createdAt: Date.now()
+      seconds: 0, done: false, doneAt: '', createdAt: Date.now(), ord: nextCourseOrd()
     }));
     added++;
   });
@@ -5986,6 +5999,7 @@ function parseFilenames(text, subjectHint) {
 let pendingFiles = [];
 let lastFilesText = '';
 let lastFilesSubject = '';
+let lastFilesSubjectId = '';
 function openFilesModal() {
   openModal({
     title: '网盘 / 文件夹导入课程',
@@ -6004,7 +6018,7 @@ function openFilesModal() {
         '</div>' +
         '<div id="cloudMsg"></div>' +
         '<p class="help" style="margin:0">自动读取由本机的「网盘助手」完成：双击工作区里的「启动网盘助手.bat」，保持窗口开着，填链接（有提取码就填上）后点「自动读取文件列表」。直接粘贴 mp4 直链也会自动取文件名。</p>' +
-        '<label class="field">默认科目（可选，可从第一行自动识别）<input type="text" id="fSubject" list="subjList" placeholder="留空则自动识别" autocomplete="off"></label>' +
+        '<label class="field">科目（必选，只能从 7 个固定科目里选）<select id="fSubject">' + subjectPickOptions('', false) + '</select></label>' +
         '<label class="field">视频文件名列表（每行一个）<textarea id="fList" placeholder="刑法\n第01章 刑法概述\n第01节 刑法的解释.mp4\n第02节 刑法的基本原则.mp4\n第02章 犯罪构成\n第01节 犯罪客体.mp4" style="min-height:150px"></textarea></label>' +
         '<p class="help" style="margin:0">按第一行识别科目，后续「第X章」作为章、「第X节」作为节；没有章节标记的文件名会归到当前章。解析后可逐行修改并勾选确认。</p>' +
         '<div class="row" style="justify-content:flex-end">' +
@@ -6204,7 +6218,10 @@ async function submitFilesParse() {
       return;
     }
   }
-  const subjectHint = fieldVal('fSubject');
+  const fSubjectSel = fieldVal('fSubject');
+  if (!fSubjectSel || !subjectNameById(fSubjectSel)) { toast('请先选择科目：只能从 7 个固定科目中选', 'warn'); return; }
+  const subjectHint = subjectNameById(fSubjectSel);
+  lastFilesSubjectId = fSubjectSel;
   lastFilesText = text;
   lastFilesSubject = subjectHint;
   const parsed = parseFilenames(text, subjectHint);
@@ -6266,7 +6283,9 @@ function importParsedFiles() {
       const el = row.querySelector('[data-f="' + f + '"]');
       return el ? el.value.trim() : '';
     };
-    const subject = get('subject') || '未分类';
+    const pickedSubject = subjectNameById(lastFilesSubjectId) || get('subject') || '';
+    const sid = subjectIdByName(pickedSubject) || lastFilesSubjectId || '';
+    const subject = subjectNameById(sid) || '';
     const chapter = get('chapter') || '未分章';
     const section = get('section');
     const video = get('video');
@@ -6278,7 +6297,7 @@ function importParsedFiles() {
     if (dup) { skipped++; return; }
     const mins = Number(meta.minutes) || durationFromName(meta.original || section);
     state.courses.push(markReviewOnly({
-      id: uid('c'), subject: subject, subjectId: (typeof subjectSel === 'string' && subjectSel) ? subjectSel : (subjectIdByName(subject) || ''),
+      id: uid('c'), subject: subject, subjectId: sid,
       chapter: chapter, section: section,
       original: section, name: section, video: video,
       seconds: 0, done: false, doneAt: '', createdAt: Date.now(), ord: nextCourseOrd(),
