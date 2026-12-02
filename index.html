@@ -677,6 +677,7 @@ html[data-theme="dark"] .chip{background:#1c2532;border-color:#2a3442}
 html[data-theme="warm"] .badge{background:#f6efe2;border-color:#e7ddcc;color:#5b5144}
 html[data-theme="warm"] .badge.blue{color:#7a5327;border-color:#e8d6bd}
 html[data-theme="warm"] .chip{background:#f8f2e7;border-color:#e7ddcc}
+.task-edit{display:flex;justify-content:flex-end;margin:-4px 0 8px 0}
 html[data-theme="dark"] .modal-foot{background:#141a23;border-top-color:#26303e}
 html[data-theme="warm"] .modal-foot{background:#fbf5e9;border-top-color:#e7ddcc}
 html[data-theme="dark"] .modal-head{border-bottom-color:#26303e}
@@ -949,7 +950,7 @@ function defaultState() {
     pdfProg: {},
     restDays: {},
     realPlan: { ids: [], confirmedAt: 0 },
-    plan: { examDate: '', sectionMinutes: 25, reviewRounds: 3, subjectRounds: {}, fallbackMinutes: 45, crossSubject: false },
+    plan: { examDate: '', sectionMinutes: 25, reviewRounds: 3, subjectRounds: {}, fallbackMinutes: 45, crossSubject: false, lock: null },
     points: { total: 0, log: {}, savedAt: 0, redeem: { spent: 0, log: {}, rules: { ratio: 0.2, dailyMax: 20, refundable: true } } },
     daily: {},
     pinned: {},
@@ -1066,6 +1067,7 @@ function coerceState(raw) {
     s.plan.crossSubject = !!raw.plan.crossSubject;
     const fb = Number(raw.plan.fallbackMinutes);
     s.plan.fallbackMinutes = fb >= 10 && fb <= 180 ? Math.round(fb) : 45;
+    s.plan.lock = coercePlanLock(raw.plan.lock);
   }
   s.courses = s.courses.map(function (c, i) {
     const n = Number(c.reviewed);
@@ -1320,7 +1322,8 @@ function planData(p) {
     Object.keys(p.subjectRounds).forEach(function (k) { sr[k] = planRoundsFor(p, k); });
   }
   return { examDate: p.examDate || '', sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, subjectRounds: sr, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject,
-    subjects: subjectDefs().map(function (x) { return { id: x.id, name: x.name }; }) };
+    subjects: subjectDefs().map(function (x) { return { id: x.id, name: x.name }; }),
+    lock: (p && p.lock) ? p.lock : null };
 }
 /* 纯函数版（不读 state），供 planData 序列化用 */
 function planRoundsFor(plan, subject) {
@@ -1332,6 +1335,208 @@ function planRoundsFor(plan, subject) {
   }
   return Math.max(0, Math.min(6, Math.round(n)));
 }
+/* ---------- 计划固化：保存计划后锁定课程 ---------- */
+function planLock() { return (state.plan && state.plan.lock) ? state.plan.lock : null; }
+function isCourseLocked(c) { const l = planLock(); return !!(c && l && l.courses && l.courses[c.id]); }
+function lockedCourseCount() { const l = planLock(); return l ? Object.keys(l.courses).length : 0; }
+function coercePlanLock(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.courses || typeof raw.courses !== 'object') return null;
+  const out = {
+    savedAt: Number(raw.savedAt) || 0,
+    examDate: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.examDate || '')) ? String(raw.examDate) : '',
+    courses: {}
+  };
+  Object.keys(raw.courses).slice(0, 2000).forEach(function (id) {
+    const e = raw.courses[id] || {};
+    const tasks = Array.isArray(e.tasks) ? e.tasks.filter(function (t) {
+      return t && /^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '')) && (t.kind === 'learn' || t.kind === 'review');
+    }).map(function (t) {
+      return {
+        date: String(t.date), kind: t.kind,
+        round: Math.max(0, Math.min(6, Number(t.round) || 0)),
+        minutes: Math.max(1, Math.min(600, Number(t.minutes) || 45))
+      };
+    }).slice(0, 400) : [];
+    out.courses[String(id)] = {
+      name: String(e.name || '').slice(0, 80),
+      subject: String(e.subject || '未分类').slice(0, 24),
+      subjectId: String(e.subjectId || ''),
+      ord: Number(e.ord) || 0,
+      rounds: Math.max(0, Math.min(6, Number(e.rounds) || 0)),
+      tasks: tasks
+    };
+  });
+  return out;
+}
+function lockedRemainingTasks() {
+  const l = planLock(); if (!l) return 0;
+  let n = 0;
+  Object.keys(l.courses).forEach(function (id) {
+    const e = l.courses[id]; const c = findCourse(id); if (!c) return;
+    if (!c.done) { n += 1; return; }
+    n += Math.max(0, (Number(e.rounds) || 0) - (Number(c.reviewed) || 0));
+  });
+  return n;
+}
+function tasksForLockedDate() {
+  const map = new Map(); const l = planLock(); if (!l) return map;
+  Object.keys(l.courses).forEach(function (id) {
+    const e = l.courses[id]; const c = findCourse(id); if (!c) return;
+    (e.tasks || []).forEach(function (t) {
+      if (!map.has(t.date)) map.set(t.date, []);
+      map.get(t.date).push({
+        id: id, name: e.name || c.name, subject: e.subject || '未分类',
+        kind: t.kind, round: t.round, minutes: t.minutes,
+        chapter: c.chapter, section: c.section, locked: true
+      });
+    });
+  });
+  return map;
+}
+/* 未锁定的课程：学习任务（按 ord 交叉）→ 每轮复习（按 ord 交叉） */
+function dynamicQueue() {
+  const ordered = coursesByOrd().filter(function (c) { return !isCourseLocked(c); });
+  const learn = ordered.filter(function (c) { return !c.done; }).map(function (c) {
+    return { cid: c.id, subject: c.subject, kind: 'learn', round: 0, ord: Number(c.ord) || 0 };
+  });
+  const review = [];
+  const maxRounds = ordered.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0);
+  for (let r = 1; r <= maxRounds; r++) {
+    ordered.forEach(function (c) {
+      if (!c.done) return;
+      if (planRounds(c.subject) < r) return;
+      if ((Number(c.reviewed) || 0) < r) review.push({ cid: c.id, subject: c.subject, kind: 'review', round: r, ord: Number(c.ord) || 0 });
+    });
+  }
+  let q = interleaveBySubject(learn);
+  for (let r = 1; r <= maxRounds; r++) {
+    q = q.concat(interleaveBySubject(review.filter(function (x) { return x.round === r; })));
+  }
+  return q;
+}
+function buildPlanLock() {
+  const rows = scheduleRows(planInfo());
+  const courses = {};
+  rows.forEach(function (r) {
+    (r.tasks || []).forEach(function (t) {
+      if (!t.id) return;
+      if (!courses[t.id]) {
+        const c = findCourse(t.id);
+        courses[t.id] = {
+          name: t.name || (c ? c.name : ''), subject: t.subject || '未分类',
+          subjectId: c ? (c.subjectId || '') : '', ord: c ? (Number(c.ord) || 0) : 0,
+          rounds: planRounds(t.subject), tasks: []
+        };
+      }
+      courses[t.id].tasks.push({ date: r.date, kind: t.kind, round: t.round || 0, minutes: t.minutes || 45 });
+    });
+  });
+  return { savedAt: Date.now(), examDate: state.plan.examDate || '', courses: courses };
+}
+async function savePlanLock() {
+  if (!state.plan.examDate) { toast('先设置考试日期，再保存计划', 'warn'); return; }
+  if (!state.courses.length) { toast('还没有课程，先到「课程」页录入', 'warn'); return; }
+  const lock = buildPlanLock();
+  const n = Object.keys(lock.courses).length;
+  if (!n) { toast('当前没有可排的任务（可能都已学完），无需保存计划', 'warn'); return; }
+  const ok = await askConfirm('保存计划并锁定 ' + n + ' 门课程？锁定后这些课程的名称、科目不能再改；之后新增的课程会插空安排，不会打乱已锁定的课。', '保存并锁定');
+  if (!ok) return;
+  state.plan.lock = lock;
+  save(true);
+  render();
+  toast('计划已保存：锁定 ' + n + ' 门课程', 'ok');
+}
+async function releasePlanLock() {
+  if (!planLock()) return;
+  const ok = await askConfirm('解除计划锁定？解除后所有课程会按当前轮次重新排课，之前保存的课表作废。', '解除锁定', true);
+  if (!ok) return;
+  state.plan.lock = null;
+  save(true);
+  render();
+  toast('已解除计划锁定', 'ok');
+}
+/* 已保存计划里的任务改期（只动快照里的日期，不影响其它课） */
+function lockEntryTask(id, kind, round, date) {
+  const l = planLock(); if (!l) return null;
+  const e = l.courses[id]; if (!e) return null;
+  return (e.tasks || []).filter(function (x) {
+    if (x.kind !== kind) return false;
+    if (kind === 'review' && Number(x.round) !== Number(round)) return false;
+    return String(x.date) === String(date);
+  })[0] || null;
+}
+function subjectsOnLockedDate(date, skipId, skipTask) {
+  const l = planLock(); const set = new Set(); if (!l) return set;
+  Object.keys(l.courses).forEach(function (cid) {
+    const e = l.courses[cid];
+    (e.tasks || []).forEach(function (x) {
+      if (x.date !== date) return;
+      if (skipId && cid === skipId && x === skipTask) return;
+      set.add(e.subject || '未分类');
+    });
+  });
+  return set;
+}
+function moveLockedTask(id, kind, round, fromDate, toDate) {
+  const l = planLock();
+  if (!l) return 'no-lock';
+  const e = l.courses[id];
+  if (!e) return 'no-entry';
+  const t = lockEntryTask(id, kind, round, fromDate);
+  if (!t) return 'no-task';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(toDate)) return 'bad-date';
+  if (toDate < todayStr()) return 'past';
+  if (state.plan.examDate && toDate >= state.plan.examDate) return 'beyond';
+  const set = subjectsOnLockedDate(toDate, id, t);
+  if (!set.has(e.subject || '未分类') && set.size >= 2) return 'full';
+  t.date = toDate;
+  l.editedAt = Date.now();
+  save(true); render();
+  return 'ok';
+}
+function openMoveTaskModal(id, kind, round, fromDate) {
+  if (!planLock()) { toast('还没有保存计划，不能改期', 'warn'); return; }
+  const c = findCourse(id);
+  const l = planLock();
+  const entry = l && l.courses[id];
+  const name = (entry && entry.name) || (c && c.name) || '任务';
+  const label = kind === 'learn' ? '学习' : ('第 ' + round + ' 轮复习');
+  const max = state.plan.examDate ? addDays(state.plan.examDate, -1) : '';
+  openModal({
+    title: '改期：' + name,
+    body: '<div class="stack">' +
+      '<p class="help">把「' + esc(name) + ' · ' + esc(label) + '」从 <b>' + esc(fromDate) + '</b> 挪到别的日期。只影响这一条任务，其它已保存的计划不动。</p>' +
+      '<label class="field">新日期<input type="date" id="mvDate" value="' + esc(fromDate) + '"' +
+        (max ? ' max="' + esc(max) + '"' : '') + ' min="' + esc(todayStr()) + '"></label>' +
+      '<p class="help">限制：不能早于今天；不能到考试日当天或之后；同一天最多 2 个科目（已占满时只能挪到同科目的日期）。</p>' +
+      '</div>',
+    footer: '<button class="btn ghost" data-act="modal-close">取消</button>' +
+      '<button class="btn primary" data-act="move-task-save" data-id="' + esc(id) + '" data-kind="' + kind + '" data-round="' + (round || 0) + '" data-date="' + esc(fromDate) + '">保存新日期</button>',
+    onMount: function (body) {
+      const inp = body.querySelector('#mvDate');
+      if (inp) inp.focus();
+    }
+  });
+}
+function planLockCard() {
+  const l = planLock();
+  const n = lockedCourseCount();
+  let body;
+  if (l) {
+    const when = l.savedAt ? new Date(l.savedAt).toLocaleString('zh-CN') : '';
+    body = '<div class="okbox">已保存计划' + (when ? '（' + esc(when) + '）' : '') + '，锁定 <b>' + n + '</b> 门课程。' +
+      '锁定后这些课程的名称、科目不可再改；之后新增的课程会按考试日期插空安排，不会打乱已锁定的课。</div>' +
+      (l.examDate && l.examDate !== state.plan.examDate
+        ? '<div class="warnbox" style="margin-top:8px">考试日期改过了（保存时 ' + esc(l.examDate) + '，现在 ' + esc(state.plan.examDate || '未设置') + '）。已锁定的课仍按原日期走，新课程按新日期排；要整体重排请先「解除锁定」再保存。</div>'
+        : '');
+  } else {
+    body = '<div class="warnbox">还没有保存计划。课程、轮次、考试日期都还可以随便改；点「保存计划」后，当前排课结果会被固化，之后新增课程只占用空余时间。</div>';
+  }
+  return '<div class="card"><div class="section-title"><h2>学习计划固化</h2><span class="spacer"></span>' +
+    (l ? '<button class="btn ghost" data-act="plan-unlock">解除锁定</button>' : '') +
+    '<button class="btn primary" data-act="plan-save">保存计划</button></div>' + body + '</div>';
+}
+
 function metaData(m) {
   return {
     title: m.title || '法硕备考工作台', theme: m.theme || 'soft', reminder: m.reminder || null,
@@ -1441,6 +1646,12 @@ function applyRemote(records, m) {
     else if (r.kind === 'wrong') { upsertWrong(r.data.kind, r.data.qid, r.data || {}); changed++; }
     else if (r.kind === 'plan') {
       state.plan = Object.assign({}, state.plan, r.data || {});
+        if (r.data && Object.prototype.hasOwnProperty.call(r.data, 'lock')) {
+          const nl = coercePlanLock(r.data.lock);
+          const cur = state.plan.lock;
+          if (!nl) state.plan.lock = null;
+          else if (!cur || (Number(nl.savedAt) || 0) >= (Number(cur.savedAt) || 0)) state.plan.lock = nl;
+        }
       /* 科目名称随计划记录一起同步：另一台设备改名后这里跟着变 */
       if (Array.isArray(r.data && r.data.subjects)) {
         const byId = {};
@@ -2621,12 +2832,15 @@ function openRedeemModal() {
 function planInfo() {
   const exam = state.plan.examDate || '';
   const today = todayStr();
-  const queue = planQueue();
+  const queue = dynamicQueue();
+  const lockedRemain = lockedRemainingTasks();
   const remaining = state.courses.filter(c => !c.done).length;
   const daysLeft = exam ? diffDays(today, exam) : null;
   const expired = daysLeft !== null && daysLeft <= 0;
   const usableDays = daysLeft === null ? null : Math.max(1, daysLeft);
-  const pendingTasks = queue.length;
+  const lockedLearn = state.courses.filter(function (c) { return !c.done && isCourseLocked(c); }).length;
+  const lockedReview = Math.max(0, lockedRemain - lockedLearn);
+  const pendingTasks = queue.length + lockedRemain;
   const quota = (usableDays && usableDays > 0) ? Math.ceil(pendingTasks / usableDays) : pendingTasks;
   const todayDone = tasksDoneOn(today);
   const fallbackMin = clamp(Math.round(Number(state.plan.fallbackMinutes) || 45), 10, 180);
@@ -2653,8 +2867,10 @@ function planInfo() {
     sectionMinutes: state.plan.sectionMinutes,
     todayDone: todayDone,
     behindToday: Math.max(0, quota - todayDone),
-    pendingTasks: pendingTasks, learnTasks: queue.filter(function (t) { return t.kind === 'learn'; }).length,
-    reviewTasks: pendingTasks - queue.filter(function (t) { return t.kind === 'learn'; }).length,
+    lockedSaved: !!state.plan.lock, lockedCourses: lockedCourseCount(), lockedRemaining: lockedRemain,
+    pendingTasks: pendingTasks, dynamicTasks: queue.length, lockedLearn: lockedLearn, lockedReview: lockedReview,
+    learnTasks: lockedLearn + queue.filter(function (t) { return t.kind === 'learn'; }).length,
+    reviewTasks: lockedReview + queue.filter(function (t) { return t.kind === 'review'; }).length,
     fallbackMinutes: fallbackMin,
     estMinutes: estMinutes, estSubjects: subjects,
     singleSubjectDay: nextTasks.length > 0 && subjects.length < 2,
@@ -2693,10 +2909,10 @@ function scheduleRows(info) {
   if (!info.exam) return rows;
   const today = todayStr();
   if (diffDays(today, info.exam) <= 0) return rows;   /* 考试日已到/已过：无法排课 */
-  const queue = planQueue();   /* 先学完全部学习任务，再按学习轮次复习；队列内部按科目交替 */
   const fb = info.fallbackMinutes;
+  const lockedMap = tasksForLockedDate();   /* 已保存计划：这些任务日期固定 */
+  const queue = dynamicQueue();             /* 未锁定课程：先学完再按轮次复习，科目交替 */
   let remaining = queue.length;
-  /* 排课跨度：从今天到考试前一天（最多 400 天，避免极端数据卡死） */
   const maxDays = Math.min(400, Math.max(1, Number(info.daysLeft) || 1));
   for (let i = 0; i < maxDays; i++) {
     const d = addDays(today, i);
@@ -2704,12 +2920,14 @@ function scheduleRows(info) {
     if (left <= 0) break;
     const isToday = i === 0;
     const isRest = !!(state.restDays && state.restDays[d]);
-    const target = isRest || !remaining ? 0 : Math.max(1, Math.ceil(remaining / Math.max(1, left)));
+    const locked = (lockedMap.get(d) || []).map(function (t) { return Object.assign({}, t); });
+    const lockedSubjects = Array.from(new Set(locked.map(function (t) { return t.subject; })));
     const take = [];
-    if (target > 0) {
-      /* 按全局队列顺序取任务（先学后复习）；每天最多 2 个科目，遇到第三个科目就往后找 */
+    if (!isRest && remaining > 0 && lockedSubjects.length < 2) {
+      const perDay = Math.max(1, Math.ceil(remaining / Math.max(1, left)));
       const used = {};
-      let budget = Math.min(target, remaining);
+      lockedSubjects.forEach(function (sj) { used[sj] = 1; });
+      let budget = Math.min(perDay, remaining);
       let guard = 0;
       while (budget > 0 && queue.length && guard++ < 2000) {
         let idx = -1;
@@ -2724,32 +2942,30 @@ function scheduleRows(info) {
         budget--; remaining--;
       }
     }
-    const actual = tasksDoneOn(d);
-    const subjects = Array.from(new Set(take.map(function (t) { return t.subject; })));
-    const estMinutes = take.reduce(function (a, t) {
+    const takeView = take.map(function (t) {
       const c = findCourse(t.cid);
-      return a + (c ? courseMinutes(c).min : fb);
-    }, 0);
+      const cm = c ? courseMinutes(c) : { min: fb, estimated: true };
+      return {
+        id: t.cid, name: c ? c.name : '', round: t.round, kind: t.kind, subject: t.subject,
+        chapter: c ? c.chapter : '', section: c ? c.section : '',
+        minutes: cm.min, estimated: !!cm.estimated
+      };
+    });
+    const all = locked.concat(takeView);
+    if (isRest) all.forEach(function (t) { t.rest = true; });
+    const actual = tasksDoneOn(d);
+    const subjects = Array.from(new Set(all.map(function (t) { return t.subject; })));
+    const estMinutes = all.reduce(function (a, t) { return a + (Number(t.minutes) || fb); }, 0);
+    const target = all.length;
     const status = isRest ? 'ok' : (isToday ? (target === 0 || actual >= target ? 'ok' : 'behind') : 'future');
-    const single = take.length > 0 && subjects.length < 2;
+    const single = all.length > 0 && subjects.length < 2;
     const prev = rows.length ? rows[rows.length - 1] : null;
-    /* 严格口径：当天只有 1 科时，若与前一天同为该科目，则两天都算「单科日（连续）」 */
     const sameAsPrev = !!(single && prev && prev.singleSubjectDay && prev.subjects[0] === subjects[0]);
     rows.push({
       date: d, target: target, actual: actual, status: status, isToday: isToday,
       minutes: estMinutes, subjects: subjects, singleSubjectDay: single,
       sameAsPrev: sameAsPrev, streak: sameAsPrev ? (prev.streak || 1) + 1 : (single ? 1 : 0),
-      left: diffDays(d, info.exam),
-      tasks: take.map(function (t) {
-        const c = findCourse(t.cid);
-        const cm = c ? courseMinutes(c) : { min: fb, estimated: true };
-        return {
-          id: t.cid, name: c ? c.name : '', round: t.round, kind: t.kind, subject: t.subject,
-          chapter: c ? c.chapter : '', section: c ? c.section : '',
-          minutes: cm.min, estimated: !!cm.estimated
-        };
-      }),
-      rest: isRest
+      left: diffDays(d, info.exam), tasks: all, rest: isRest
     });
   }
   /* 第二遍：连续段的每一天都标 singleStrict（含段尾那天，靠后一天反推） */
@@ -3113,7 +3329,8 @@ function lessonRow(c) {
   const reviewBadge = (rounds > 0 && doneRounds)
     ? '<span class="badge ' + (doneRounds >= rounds ? 'green' : 'amber') + '">第 ' + doneRounds + ' 轮已完成</span> <span class="badge">学习 ' + doneRounds + '/' + rounds + '</span>'
     : '';
-  const lockBadge = '';
+  const locked = isCourseLocked(c);
+  const lockBadge = locked ? '<span class="badge violet">已锁定</span>' : '';
   return '<div class="lesson ' + (c.done ? 'done' : '') + '">' +
     '<button class="play" data-act="play" data-id="' + c.id + '" title="播放并计时">▶</button>' +
     '<div class="lname">' +
@@ -3121,10 +3338,10 @@ function lessonRow(c) {
       '<div class="o">原始：' + esc(c.original) + (meta.length ? '　' + meta.join(' ') : '') + '</div>' +
     '</div>' +
     '<div class="acts">' +
-      '<select class="subj-pick" data-classify="' + c.id + '" title="手动分类到 7 个科目之一">' + subjectPickOptions(c.subjectId) + '</select>' +
+      '<select class="subj-pick" data-classify="' + c.id + '"' + (locked ? ' disabled title="已保存计划锁定，不能改科目"' : ' title="手动分类到 7 个科目之一"') + '>' + subjectPickOptions(c.subjectId) + '</select>' +
       (c.done && doneRounds < rounds ? '<button class="btn sm" data-act="review-course" data-id="' + c.id + '"' + (nextLocked ? ' title="' + esc(gate.note) + '"' : '') + '>' + (nextLocked ? '学习（未解锁）' : '学习 +1') + '</button>' : '') +
       '<button class="btn sm ghost" data-act="done" data-id="' + c.id + '">' + (c.done ? '取消完成' : '标记完成') + '</button>' +
-      '<button class="btn sm ghost" data-act="rename" data-id="' + c.id + '">改名</button>' +
+      (locked ? '' : '<button class="btn sm ghost" data-act="rename" data-id="' + c.id + '">改名</button>') +
       '<button class="btn sm danger" data-act="del-course" data-id="' + c.id + '">删除</button>' +
     '</div>' +
   '</div>';
@@ -3833,14 +4050,17 @@ function dayCards(rows) {
       const sub = [t.chapter, t.section].filter(Boolean).join(' · ');
       const c0 = findCourse(t.id);
       const subj = (c0 && c0.subject) ? c0.subject : '未分类';   /* 科目一律取自课程数据，缺失时兜底 */
-      return '<label class="task-row' + (on ? ' checked' : '') + '">' +
+      const moveBtn = t.locked ? ('<div class="task-edit"><button class="btn sm ghost" data-act="move-task" data-id="' + esc(t.id) +
+        '" data-kind="' + t.kind + '" data-round="' + (t.round || 0) + '" data-date="' + r.date + '">改期</button></div>') : '';
+      return moveBtn + '<label class="task-row' + (on ? ' checked' : '') + '">' +
         '<input type="checkbox" data-check="' + (isLearn ? 'learn' : 'review') + '" data-id="' + esc(t.id) + '"' +
           (isLearn ? '' : ' data-round="' + (t.round || 1) + '"') + (on ? ' checked' : '') + '>' +
         '<span class="badge subj">' + esc(subj) + '</span>' +
         '<span class="badge ' + (isLearn ? 'blue' : 'amber') + '">' + kindTxt + '</span>' +
         '<span class="tname"><b>' + esc(t.name || '（课程已删除）') + '</b>' +
           (sub ? '<span class="tmeta">' + esc(sub) + '</span>' : '') + '</span>' +
-        '<span class="tmins">' + (t.minutes ? t.minutes + '\' ' : '') + (t.estimated ? '估' : '') + '</span>' +
+        '<span class="tmins">' + (t.locked ? '<span class="badge violet" title="来自已保存的计划，日期固定">已锁定</span> ' : '') + (t.minutes ? t.minutes + "' " : '') + (t.estimated ? '估' : '') + '</span>' +
+
       '</label>';
     }).join('') : '<p class="help" style="margin:6px 0">这一天没有安排任务。</p>';
     const finished = completedCoursesOn(r.date);
@@ -4002,6 +4222,7 @@ function viewPlan() {
       '<p class="help">排课只依据三项：<b>考试日期</b>、<b>各科目学习轮次</b>（在「课程」页设置）、<b>课程总数</b>。</p>' +
       gateLine +
     '</form>' +
+    planLockCard() +
     '<div class="card"><div class="section-title"><h2>节奏评估</h2></div>' +
       '<div class="grid cols-4" style="margin-bottom:12px">' +
         '<div class="stat"><span class="k">剩余任务</span><span class="v">' + plan.pendingTasks + ' 项</span><span class="s">学习 ' + plan.learnTasks + ' · 轮次 ' + plan.reviewTasks + '</span></div>' +
@@ -4589,7 +4810,26 @@ document.addEventListener('click', function (e) {
     }
 
     case 'plan-save':
+      savePlanLock();
       break;
+    case 'plan-unlock':
+      releasePlanLock();
+      break;
+    case 'move-task':
+      openMoveTaskModal(el.dataset.id, el.dataset.kind, Number(el.dataset.round) || 0, el.dataset.date);
+      break;
+    case 'move-task-save': {
+      const box = document.getElementById('mvDate');
+      const to = box ? box.value : '';
+      const r = moveLockedTask(el.dataset.id, el.dataset.kind, Number(el.dataset.round) || 0, el.dataset.date, to);
+      if (r === 'ok') { closeModal(); toast('已改到 ' + to, 'ok'); }
+      else if (r === 'past') toast('不能改到今天之前', 'warn');
+      else if (r === 'beyond') toast('不能改到考试日当天或之后', 'warn');
+      else if (r === 'full') toast('那天已经有 2 个科目了，换一天吧', 'warn');
+      else if (r === 'bad-date') toast('请选择日期', 'warn');
+      else toast('没找到这条任务，可能计划已变', 'warn');
+      break;
+    }
 
     case 'export':
       exportData();
@@ -4739,6 +4979,7 @@ document.addEventListener('change', function (e) {
   const pick = e.target.closest ? e.target.closest('[data-classify]') : null;
   if (pick) {
     const c = findCourse(pick.dataset.classify);
+    if (c && isCourseLocked(c)) { toast('该课程已在保存的计划中锁定，不能改科目（先解除锁定）', 'warn'); render(); return; }
     if (c) {
       c.subjectId = pick.value || '';
       c.subject = c.subjectId ? subjectNameById(c.subjectId) : '未分类';
@@ -5213,6 +5454,7 @@ async function submitCourse() {
 function openRenameModal(id) {
   const c = findCourse(id);
   if (!c) return;
+  if (isCourseLocked(c)) { toast('该课程已在保存的计划中锁定，不能改名（先解除锁定）', 'warn'); return; }
   openModal({
     title: '编辑显示名称',
     body:
@@ -5355,6 +5597,9 @@ function submitPlan() {
   save(true);
   render();
   const info = planInfo();
+  if (state.plan.lock && state.plan.lock.examDate && state.plan.lock.examDate !== state.plan.examDate) {
+    toast('考试日期已改：已锁定的课仍按原计划，新课程按新日期排；要整体重排请先解除锁定', 'warn');
+  }
   const toastMsg = info.pendingTasks > 0 ? ('考试日期已保存：共 ' + info.pendingTasks + ' 项待排，平均每天 ' + info.quota + ' 项') : '考试日期已保存';
   toast(toastMsg, 'ok');
 }
