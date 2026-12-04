@@ -734,6 +734,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
+const APP_BUILD = '2026-12-04-a';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -7924,6 +7925,7 @@ function openSettingsModal() {
           '<li>网盘链接的自动读取需要电脑上的助手（浏览器不能直接读网盘）；手机端用「粘贴文件名 / 选本地 PDF」，其它功能（课表、打卡、休息日、真题、积分、OCR）完全可用。</li>' +
         '</ol>' +
         '<p class="help" style="margin:6px 0 0">和电脑共用同一份数据是可选项：电脑开着助手时，手机打开助手地址即可；电脑不开机时手机照常用，改动等下次连上再对齐。</p>' +
+        '<p class="help" style="margin-top:10px;text-align:center;color:var(--muted)">构建版本 <b>' + APP_BUILD + '</b> · 看到这行说明已经是新版；若是旧版这里不会出现。</p>' +
       '</form>',
     footer:
       '<button class="btn ghost" type="button" data-act="settings-cal">下载日历提醒</button>' +
