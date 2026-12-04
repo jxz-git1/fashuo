@@ -107,6 +107,11 @@ a:hover{text-decoration:underline}
   transition:.15s;flex:none;
 }
 .icon-btn:hover{background:#f2f5fd;color:var(--brand);border-color:#cdd9ff}
+.subj-round{display:inline-flex;align-items:center;gap:5px;margin-right:8px;font-size:12px;color:var(--muted);white-space:nowrap}
+.subj-round input{width:54px;padding:3px 6px;border-radius:7px;border:1px solid var(--line);background:#fff;color:var(--ink);font-size:12px;font-family:inherit}
+.subj-round input:focus{outline:none;border-color:#9db4ff;box-shadow:0 0 0 3px rgba(91,124,250,.14)}
+html[data-theme="dark"] .subj-round input{background:#1d2531;border-color:#2b3546;color:#e9eef7}
+html[data-theme="warm"] .subj-round input{background:#fffdf8;border-color:#e7ddcc;color:#3a2f26}
 
 /* ---------- layout ---------- */
 .view{max-width:1120px;margin:0 auto;padding:22px 18px 90px}
@@ -3388,6 +3393,8 @@ function viewCourses() {
         '<div class="node-head" data-act="toggle-subject" data-key="' + esc(subject) + '">' +
           '<span class="chev">▶</span>' +
           '<span class="t">' + esc(subject) + ' <span class="badge">' + sDone + '/' + all.length + '</span></span>' +
+          '<span class="subj-round" title="该科目的学习轮次：0–6，0 = 不排轮次">轮次' +
+            '<input type="number" min="0" max="6" step="1" data-subj-rounds="' + esc(subject) + '" value="' + planRounds(subject) + '"></span>' +
           '<button class="rew-name" data-act="rename-subject" data-key="' + esc(subject) + '" title="重命名该科目">改名</button>' +
           '<button class="del-mini" data-act="del-subject" data-key="' + esc(subject) + '" title="删除该科目全部课程">✕</button>' +
           '<button class="pin ' + (state.pinned[subject] ? 'on' : '') + '" data-act="pin-subject" data-key="' + esc(subject) + '" title="固定展开">📌</button>' +
@@ -3396,37 +3403,6 @@ function viewCourses() {
       '</div>';
     });
   }
-
-  const subjectsCard =
-    '<form class="card" data-form="subjects"><div class="section-title"><h2>科目管理</h2>' +
-      '<span class="badge">固定 7 个科目</span><span class="spacer"></span>' +
-      '<button class="btn primary" type="submit">保存科目名称</button></div>' +
-      '<div class="form-grid">' + subjectDefs().map(function (x, i) {
-        return '<label class="field">科目 ' + (i + 1) +
-          '<input type="text" maxlength="12" data-subject-name="' + x.id + '" value="' + esc(x.name) + '"></label>';
-      }).join('') + '</div>' +
-      '<p class="help">改名后，归到该科目的课程、打卡记录、真题与学习轮次会一起换成新名称；7 个科目之间不能重名。</p>' +
-    '</form>';
-  const plan0 = planInfo();
-  const roundsCard =
-    '<form class="card" data-form="rounds"><div class="section-title"><h2>学习轮次</h2>' +
-      '<span class="badge">每科可单独设置</span><span class="spacer"></span>' +
-      '<button class="btn primary" type="submit">保存学习轮次</button></div>' +
-      '<div class="form-grid">' +
-        '<label class="field">默认学习轮次（未单独设置的科目用它；0 = 该科不排轮次）' +
-          '<input type="number" id="rndDefault" min="0" max="6" step="1" value="' + planRounds() + '"></label>' +
-        '<label class="field">时长未知时按（分钟，仅用于估算不算限制）' +
-          '<input type="number" id="rndFallback" min="10" max="180" step="5" value="' + plan0.fallbackMinutes + '"></label>' +
-      '</div>' +
-      (plan0.perSubject.length
-        ? '<div class="form-grid" style="margin-top:8px">' + plan0.perSubject.map(function (x) {
-            const has = state.plan.subjectRounds && state.plan.subjectRounds[x.subject] !== undefined;
-            return '<label class="field">' + esc(x.subject) + '（' + x.courses + ' 门）' +
-              '<input type="number" data-subj-rounds="' + esc(x.subject) + '" min="0" max="6" step="1" placeholder="默认 ' + planRounds() + '" value="' + (has ? x.rounds : '') + '"></label>';
-          }).join('') + '</div>'
-        : '<p class="help" style="margin-top:8px">先录入课程，这里会按科目列出输入框。</p>') +
-      '<p class="help">排课只依据：<b>考试日期</b>（计划页）、<b>学习轮次</b>（这里）、<b>课程总数</b>。轮次 0–6，0 = 该科不排轮次。</p>' +
-    '</form>';
 
   return '<div class="grid">' +
     '<div class="card"><div class="section-title">' +
@@ -3437,14 +3413,13 @@ function viewCourses() {
       '<button class="btn primary" data-act="add-course">＋ 添加课程</button>' +
       '<button class="btn ghost" data-act="files-open">网盘 / 文件夹导入</button>' +
       '<button class="btn ghost" data-act="csv-open">导入 CSV</button>' +
+      '<button class="btn ghost" data-act="subject-settings">科目设置</button>' +
       (total ? '<button class="btn ghost" data-act="collapse-all">全部折叠</button>' : '') +
       (total ? '<button class="btn danger" data-act="course-bulk">批量删除</button>' : '') +
     '</div>' +
     '<p class="help" style="margin-bottom:10px">课程树默认折叠；点击科目名展开，点 📌 可固定展开（折叠全部时不受影响）。每门课可修改显示名称，原始名称锁定不可改；点科目或章右侧的 ✕ 可整组删除。</p>' +
     '<div class="tree">' + treeHTML + '</div>' +
     '</div>' +
-    roundsCard +
-    subjectsCard +
     '</div>';
 }
 
@@ -4434,6 +4409,7 @@ function dismissModal() {
 }
 
 document.addEventListener('click', function (e) {
+  if (e.target.closest && e.target.closest('[data-subj-rounds]')) return;
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const act = el.dataset.act;
@@ -4813,6 +4789,9 @@ document.addEventListener('click', function (e) {
       break;
     }
 
+    case 'subject-settings':
+      openSubjectSettingsModal();
+      break;
     case 'plan-save':
       savePlanLock();
       break;
@@ -4905,6 +4884,7 @@ document.addEventListener('submit', function (e) {
   else if (t === 'bulkrename') submitBulkRename(f);
   else if (t === 'rounds') submitRoundSettings();
   else if (t === 'subjects') submitSubjectRenames();
+  else if (t === 'subjset') submitSubjectSettings();
 });
 
 document.addEventListener('input', function (e) {
@@ -4925,11 +4905,11 @@ function applyRoundInputs(silent) {
     const n = Number(fEl.value);
     if (isFinite(n) && n >= 10 && n <= 180) state.plan.fallbackMinutes = Math.round(n);
   }
-  const sr = {};
+  const sr = Object.assign({}, state.plan.subjectRounds || {});
   document.querySelectorAll('input[data-subj-rounds]').forEach(function (el) {
     const name = el.getAttribute('data-subj-rounds');
     const raw = String(el.value == null ? '' : el.value).trim();
-    if (!raw) return;
+    if (!raw) { delete sr[name]; return; }
     const n = Number(raw);
     if (!isFinite(n)) return;
     sr[name] = Math.max(0, Math.min(6, Math.round(n)));
@@ -4941,6 +4921,11 @@ function applyRoundInputs(silent) {
 document.addEventListener('input', function (e) {
   const el = e.target;
   if (!el || !el.closest) return;
+  if (el.matches('[data-subj-rounds]')) {
+    clearTimeout(roundInputTimer);
+    roundInputTimer = setTimeout(function () { applyRoundInputs(true); }, 260);
+    return;
+  }
   if (!el.closest('form[data-form="rounds"]')) return;
   clearTimeout(roundInputTimer);
   roundInputTimer = setTimeout(function () { applyRoundInputs(true); }, 250);
@@ -4980,6 +4965,14 @@ document.addEventListener('change', function (e) {
   onFilterChange(el);
 });
 document.addEventListener('change', function (e) {
+  const srEl = e.target.closest ? e.target.closest('[data-subj-rounds]') : null;
+  if (srEl) {
+    applyRoundInputs(true);
+    render();
+    const nm = srEl.getAttribute('data-subj-rounds');
+    toast('「' + nm + '」学习轮次已保存：' + planRounds(nm) + ' 轮', 'ok');
+    return;
+  }
   const pick = e.target.closest ? e.target.closest('[data-classify]') : null;
   if (pick) {
     const c = findCourse(pick.dataset.classify);
@@ -5664,6 +5657,36 @@ function submitSubjectRenames() {
   save(true);
   render();
   toast('科目名称已保存' + (moved ? '，已同步 ' + moved + ' 门课程' : ''), 'ok');
+}
+function openSubjectSettingsModal() {
+  openModal({
+    title: '科目设置',
+    body:
+      '<form data-form="subjset" class="stack">' +
+        '<p class="help" style="margin:0">7 个科目固定，只能改名；改名后课程、打卡、真题、学习轮次会一起换名。每科的轮次也可以直接在课程树里科目行旁边改。</p>' +
+        '<div class="form-grid">' + subjectDefs().map(function (x) {
+          return '<label class="field">' + esc(x.name) + '（轮次 ' + planRounds(x.name) + '）' +
+            '<input type="text" maxlength="12" data-subject-name="' + x.id + '" value="' + esc(x.name) + '"></label>';
+        }).join('') + '</div>' +
+        '<div class="form-grid">' +
+          '<label class="field">默认学习轮次（未单独设置的科目用它；0 = 不排）' +
+            '<input type="number" id="rndDefault" min="0" max="6" step="1" value="' + planRounds() + '"></label>' +
+          '<label class="field">时长未知时按（分钟，仅估算）' +
+            '<input type="number" id="rndFallback" min="10" max="180" step="5" value="' + (planInfo().fallbackMinutes) + '"></label>' +
+        '</div>' +
+        '<div class="row" style="justify-content:flex-end">' +
+          '<button class="btn ghost" type="button" data-act="modal-close">取消</button>' +
+          '<button class="btn primary" type="submit">保存</button>' +
+        '</div>' +
+      '</form>'
+  });
+}
+function submitSubjectSettings() {
+  applyRoundInputs(true);      /* 先写默认轮次/兜底（不改名） */
+  submitSubjectRenames();      /* 改名 + 迁移关联数据 + save/render */
+  closeModal();
+  render();
+  toast('科目设置已保存', 'ok');
 }
 function submitRoundSettings() {
   applyRoundInputs(true);   /* 直接读当前 DOM 写进 state，逻辑与边输边存一致 */
