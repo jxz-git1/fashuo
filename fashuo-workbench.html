@@ -350,6 +350,15 @@ html[data-theme="dark"] .badge.subj{background:#232a3d;color:#a8b4ff;border-colo
 .lesson .lname{flex:1;min-width:0}
 .lesson .lname .n{font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lesson .lname .o{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drag-hold{
+  flex:0 0 auto;width:18px;text-align:center;color:var(--muted);font-size:15px;line-height:1;
+  cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none;opacity:.55;
+}
+.drag-hold:hover{opacity:1}
+.lesson.dragging{opacity:.85;box-shadow:0 14px 34px rgba(30,44,80,.18);border-color:var(--brand)}
+.lesson.drop-after{border-bottom:3px solid var(--brand)}
+.lesson.drop-before{border-top:3px solid var(--brand)}
+body.ord-dragging{cursor:grabbing;user-select:none;-webkit-user-select:none}
 .lesson .acts{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .play{
   width:32px;height:32px;border-radius:50%;border:0;cursor:pointer;flex:0 0 auto;
@@ -3339,8 +3348,14 @@ function lessonRow(c) {
     ? '<span class="badge ' + (doneRounds >= rounds ? 'green' : 'amber') + '">第 ' + doneRounds + ' 轮已完成</span> <span class="badge">学习 ' + doneRounds + '/' + rounds + '</span>'
     : '';
   const locked = isCourseLocked(c);
+  const sibs = coursesByOrd().filter(function (x) { return x.subject === c.subject; });
+  const sibIdx = sibs.findIndex(function (x) { return x.id === c.id; });
+  const isFirstOfSubj = sibIdx <= 0;
+  const isLastOfSubj = sibIdx === sibs.length - 1;
   const lockBadge = locked ? '<span class="badge violet">已锁定</span>' : '';
-  return '<div class="lesson ' + (c.done ? 'done' : '') + '">' +
+  const ordStack = locked ? '' : '<span class="drag-hold" title="长按这里拖动，可调整本科目内的先后">⠿</span>';
+  return '<div class="lesson ' + (c.done ? 'done' : '') + '" data-lesson-id="' + c.id + '">' +
+    ordStack +
     '<button class="play" data-act="play" data-id="' + c.id + '" title="播放并计时">▶</button>' +
     '<div class="lname">' +
       '<div class="n">' + esc(c.name) + (c.done ? ' <span class="badge green">已完成</span>' : '') + (c.studyMode === 'review' ? ' <span class="badge amber">新增 · 只排复习</span>' : '') + (reviewBadge ? ' ' + reviewBadge : '') + (lockBadge ? ' ' + lockBadge : '') + '</div>' +
@@ -3354,6 +3369,123 @@ function lessonRow(c) {
       '<button class="btn sm danger" data-act="del-course" data-id="' + c.id + '">删除</button>' +
     '</div>' +
   '</div>';
+}
+/* ---------- 长按拖动排序（同科目内） ---------- */
+function reorderCourseTo(id, toIndex) {
+  const c = findCourse(id);
+  if (!c) return;
+  if (isCourseLocked(c)) { toast('这门课已被「保存计划」锁定，顺序不能改；先解除锁定。', 'warn'); return; }
+  const bySubj = coursesByOrd().filter(function (x) { return x.subject === c.subject; });
+  const from = bySubj.findIndex(function (x) { return x.id === id; });
+  if (from < 0) return;
+  const arr = bySubj.slice();
+  const item = arr.splice(from, 1)[0];
+  const pos = Math.max(0, Math.min(arr.length, toIndex));
+  if (pos === from) return;
+  arr.splice(pos, 0, item);
+  /* 用新顺序替换回全局序列，再整体重排 ord（1..n），保证全局唯一且其他科目相对顺序不变 */
+  const global = coursesByOrd();
+  const slots = [];
+  global.forEach(function (x, i) { if (x.subject === c.subject) slots.push(i); });
+  slots.forEach(function (slot, k) { global[slot] = arr[k]; });
+  global.forEach(function (x, i) { x.ord = i + 1; });
+  save(true); render();
+  toast('已调整顺序：「' + c.name + '」在第 ' + (pos + 1) + ' 位', 'ok');
+}
+let dragState = null;
+function dragRows(subject) {
+  return Array.prototype.slice.call(document.querySelectorAll('.lesson[data-lesson-id]'))
+    .filter(function (el) {
+      const c = findCourse(el.dataset.lessonId);
+      return c && c.subject === subject;
+    });
+}
+function dragClearMarks() {
+  document.querySelectorAll('.lesson.dragging,.lesson.drop-before,.lesson.drop-after')
+    .forEach(function (el) { el.classList.remove('dragging', 'drop-before', 'drop-after'); });
+}
+function dragFinish(apply) {
+  if (!dragState) return;
+  const st = dragState;
+  clearTimeout(st.timer);
+  dragClearMarks();
+  document.body.classList.remove('ord-dragging');
+  const wasActive = st.active;
+  dragState = null;
+  if (!wasActive) return;
+  if (apply && st.target !== null && st.target !== st.from) reorderCourseTo(st.id, st.target);
+  st.row.classList.add('drag-just-ended');
+  setTimeout(function () { st.row.classList.remove('drag-just-ended'); }, 60);
+}
+document.addEventListener('pointerdown', function (e) {
+  const row = e.target.closest('.lesson[data-lesson-id]');
+  if (!row || dragState) return;
+  if (e.target.closest('button,select,input,a,textarea,label,.drag-hold') && !e.target.closest('.drag-hold')) return;
+  const c = findCourse(row.dataset.lessonId);
+  if (!c || isCourseLocked(c)) return;
+  const rows = dragRows(c.subject);
+  dragState = {
+    id: c.id, subject: c.subject, row: row, rows: rows,
+    from: rows.indexOf(row), target: null, active: false,
+    startX: e.clientX, startY: e.clientY, timer: 0
+  };
+  dragState.timer = setTimeout(function () {
+    if (!dragState) return;
+    dragState.active = true;
+    dragState.row.classList.add('dragging');
+    document.body.classList.add('ord-dragging');
+    if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e2) {} }
+  }, 380);
+}, true);
+document.addEventListener('pointermove', function (e) {
+  if (!dragState) return;
+  if (!dragState.active) {
+    if (Math.abs(e.clientY - dragState.startY) > 8 || Math.abs(e.clientX - dragState.startX) > 8) dragFinish(false);
+    return;
+  }
+  e.preventDefault();
+  let idx = dragState.rows.length;
+  dragState.rows.forEach(function (el, i) {
+    if (i === dragState.from) return;
+    const r = el.getBoundingClientRect();
+    if (e.clientY < r.top + r.height / 2) { idx = Math.min(idx, i); }
+  });
+  let target = idx;
+  if (target > dragState.from) target = target - 1;
+  dragState.target = target;
+  dragState.rows.forEach(function (el, i) {
+    el.classList.toggle('drop-before', dragState.active && i === target && i !== dragState.from && i < dragState.from);
+    el.classList.toggle('drop-after', dragState.active && i === target && i > dragState.from);
+  });
+  if (idx === dragState.rows.length) {
+    const last = dragState.rows[dragState.rows.length - 1];
+    if (last) last.classList.add('drop-after');
+    dragState.target = dragState.rows.length - 1;
+  }
+}, { capture: true, passive: false });
+document.addEventListener('pointerup', function () { if (dragState) dragFinish(true); }, true);
+document.addEventListener('pointercancel', function () { if (dragState) dragFinish(false); }, true);
+document.addEventListener('click', function (e) {
+  if (document.querySelector('.drag-just-ended')) { e.stopPropagation(); e.preventDefault(); }
+}, true);
+
+/* 在本科目内上移/下移：交换 ord，排课顺序随之改变；已被"保存计划"锁定的课程不允许动 */
+function moveCourse(id, dir) {
+  const c = findCourse(id);
+  if (!c) return;
+  if (isCourseLocked(c)) { toast('这门课已被「保存计划」锁定，顺序不能改；先解除锁定。', 'warn'); return; }
+  const sibs = coursesByOrd().filter(function (x) { return x.subject === c.subject; });
+  const i = sibs.findIndex(function (x) { return x.id === id; });
+  const j = i + (dir === 'up' ? -1 : 1);
+  if (i < 0 || j < 0 || j >= sibs.length) return;
+  const a = sibs[i], b = sibs[j];
+  const oa = Number(a.ord) || 0, ob = Number(b.ord) || 0;
+  a.ord = ob; b.ord = oa;
+  if (a.ord === b.ord) {                       /* 老数据 ord 重复时的兜底：按新顺序重排本组 */
+    sibs.forEach(function (x, k) { x.ord = k + 1; });
+  }
+  save(true); render();
+  toast('已' + (dir === 'up' ? '上移' : '下移') + '：「' + c.name + '」', 'ok');
 }
 function viewCourses() {
   const tree = courseTree();
@@ -4583,6 +4715,12 @@ document.addEventListener('click', function (e) {
       toast('已标记第 ' + goal + ' 轮学习完成：' + n + ' 节', 'ok');
       break;
     }
+    case 'move-up':
+      moveCourse(id, 'up');
+      break;
+    case 'move-down':
+      moveCourse(id, 'down');
+      break;
     case 'rename':
       openRenameModal(id);
       break;
