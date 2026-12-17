@@ -769,7 +769,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
-const APP_BUILD = '2026-12-08-a';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
+const APP_BUILD = '2026-12-17-a';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -903,16 +903,32 @@ function coursesByOrd() {
     return x - y;
   });
 }
-/* 复习轮数：允许 0（= 不排该科轮次），上限 6。
-   传 subject 时优先取该科目手动设置，未设置回落到全局默认值。 */
-function planRounds(subject) {
+/* 章节轮次 key：科目 + 规范化章节名；用于 state.plan.chapterRounds */
+function chapterRoundKey(subject, chapter) {
+  return String(subject || '未分类') + '|' + normChapterKey(chapter || '');
+}
+/* 学习轮次：允许 0（= 不排该科轮次），上限 6。
+   优先级：章节单独设置 → 科目单独设置 → 全局默认值。 */
+function planRounds(subject, chapter) {
   const def = Number(state.plan && state.plan.reviewRounds);
   let n = isFinite(def) ? def : 3;
-  if (subject != null && state.plan && state.plan.subjectRounds) {
+  if (subject != null && chapter != null && chapter !== '' && state.plan && state.plan.chapterRounds) {
+    const cv = state.plan.chapterRounds[chapterRoundKey(subject, chapter)];
+    if (cv !== undefined && cv !== null && cv !== '' && isFinite(Number(cv))) n = Number(cv);
+    else if (state.plan.subjectRounds) {
+      const sv = state.plan.subjectRounds[String(subject)];
+      if (sv !== undefined && sv !== null && sv !== '' && isFinite(Number(sv))) n = Number(sv);
+    }
+  } else if (subject != null && state.plan && state.plan.subjectRounds) {
     const v = state.plan.subjectRounds[String(subject)];
     if (v !== undefined && v !== null && v !== '' && isFinite(Number(v))) n = Number(v);
   }
   return Math.max(0, Math.min(6, Math.round(n)));
+}
+/* 某门/某章课程的实际学习轮次（章节设置优先） */
+function courseRounds(c) {
+  if (!c) return planRounds();
+  return planRounds(c.subject, c.chapter);
 }
 /* 当前课程里出现过的科目（按课程录入顺序） */
 function subjectListInCourses() {
@@ -992,10 +1008,12 @@ function defaultState() {
     scores: [],
     wrong: [],
     pdfs: [],
+    realPdfs: [],
     pdfProg: {},
+    exBindings: {},
     restDays: {},
     realPlan: { ids: [], confirmedAt: 0 },
-    plan: { examDate: '', sectionMinutes: 25, reviewRounds: 3, subjectRounds: {}, fallbackMinutes: 45, crossSubject: false, lock: null },
+    plan: { examDate: '', sectionMinutes: 25, reviewRounds: 3, subjectRounds: {}, chapterRounds: {}, fallbackMinutes: 45, crossSubject: false, lock: null },
     points: { total: 0, log: {}, savedAt: 0, redeem: { spent: 0, log: {}, rules: { ratio: 0.2, dailyMax: 20, refundable: true } } },
     daily: {},
     pinned: {},
@@ -1100,6 +1118,25 @@ function coerceState(raw) {
       };
     });
   }
+  if (Array.isArray(raw.realPdfs)) {
+    s.realPdfs = raw.realPdfs.filter(function (p) { return p && p.id; }).slice(0, 60).map(function (p) {
+      return {
+        id: String(p.id), name: String(p.name || 'PDF'), fileName: String(p.fileName || p.name || ''), pageCount: Number(p.pageCount) || 0,
+        subject: String(p.subject || '未分类'),
+        chapters: Array.isArray(p.chapters) ? p.chapters.slice(0, 120) : [],
+        pages: Array.isArray(p.pages) ? p.pages.slice(0, 400) : [],
+        addedAt: Number(p.addedAt) || 0, path: String(p.path || ''), toc: !!p.toc
+      };
+    });
+  }
+  if (raw.exBindings && typeof raw.exBindings === 'object') {
+    Object.keys(raw.exBindings).forEach(function (k) {
+      const v = raw.exBindings[k] || {};
+      const pdfId = String(v.pdfId || ''), ch = String(v.chapter || '');
+      if (!k || !pdfId || !ch || String(k).length > 240) return;
+      s.exBindings[k] = { pdfId: pdfId, chapter: ch, updatedAt: Number(v.updatedAt) || Date.now() };
+    });
+  }
   if (raw.pdfProg && typeof raw.pdfProg === 'object') {
     Object.keys(raw.pdfProg).forEach(function (k) {
       const v = raw.pdfProg[k] || {};
@@ -1124,6 +1161,16 @@ function coerceState(raw) {
         const v = Number(raw.plan.subjectRounds[k]);
         if (!isFinite(v)) return;
         s.plan.subjectRounds[name] = Math.max(0, Math.min(6, Math.round(v)));
+      });
+    }
+    s.plan.chapterRounds = {};
+    if (raw.plan.chapterRounds && typeof raw.plan.chapterRounds === 'object') {
+      Object.keys(raw.plan.chapterRounds).forEach(function (k) {
+        const key = String(k || '').trim();
+        if (!key || key.length > 240) return;
+        const v = Number(raw.plan.chapterRounds[k]);
+        if (!isFinite(v)) return;
+        s.plan.chapterRounds[key] = Math.max(0, Math.min(6, Math.round(v)));
       });
     }
     s.plan.crossSubject = !!raw.plan.crossSubject;
@@ -1389,7 +1436,14 @@ function planData(p) {
   if (p && p.subjectRounds && typeof p.subjectRounds === 'object') {
     Object.keys(p.subjectRounds).forEach(function (k) { sr[k] = planRoundsFor(p, k); });
   }
-  return { examDate: p.examDate || '', sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, subjectRounds: sr, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject,
+  const cr = {};
+  if (p && p.chapterRounds && typeof p.chapterRounds === 'object') {
+    Object.keys(p.chapterRounds).forEach(function (k) {
+      const v = Number(p.chapterRounds[k]);
+      if (isFinite(v)) cr[k] = Math.max(0, Math.min(6, Math.round(v)));
+    });
+  }
+  return { examDate: p.examDate || '', sectionMinutes: Number(p.sectionMinutes) || 25, reviewRounds: Number(p.reviewRounds) || 0, subjectRounds: sr, chapterRounds: cr, fallbackMinutes: Number(p.fallbackMinutes) || 45, crossSubject: !!p.crossSubject,
     subjects: subjectDefs().map(function (x) { return { id: x.id, name: x.name }; }),
     lock: (p && p.lock) ? p.lock : null };
 }
@@ -1468,11 +1522,11 @@ function dynamicQueue() {
     return { cid: c.id, subject: c.subject, kind: 'learn', round: 0, ord: Number(c.ord) || 0 };
   });
   const review = [];
-  const maxRounds = ordered.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0);
+  const maxRounds = ordered.reduce(function (m, c) { return Math.max(m, courseRounds(c)); }, 0);
   for (let r = 1; r <= maxRounds; r++) {
     ordered.forEach(function (c) {
       if (!c.done) return;
-      if (planRounds(c.subject) < r) return;
+      if (courseRounds(c) < r) return;
       if ((Number(c.reviewed) || 0) < r) review.push({ cid: c.id, subject: c.subject, kind: 'review', round: r, ord: Number(c.ord) || 0 });
     });
   }
@@ -1493,7 +1547,7 @@ function buildPlanLock() {
         courses[t.id] = {
           name: t.name || (c ? c.name : ''), subject: t.subject || '未分类',
           subjectId: c ? (c.subjectId || '') : '', ord: c ? (Number(c.ord) || 0) : 0,
-          rounds: planRounds(t.subject), tasks: []
+          rounds: c ? courseRounds(c) : planRounds(t.subject), tasks: []
         };
       }
       courses[t.id].tasks.push({ date: r.date, kind: t.kind, round: t.round || 0, minutes: t.minutes || 45 });
@@ -1648,6 +1702,8 @@ function collectRecords() {
   });
   state.wrong.forEach(function (w) { put('wrong', w.kind + ':' + w.qid, wrongData(w)); });
   (state.pdfs || []).forEach(function (p) { put('pdf', p.id, pdfData(p)); });
+  (state.realPdfs || []).forEach(function (p) { put('realpdf', p.id, pdfData(p)); });
+  Object.keys(state.exBindings || {}).forEach(function (k) { put('exbind', k, state.exBindings[k]); });
   (state.scores || []).forEach(function (s) { put('score', s.id, scoreData(s)); });
   Object.keys(state.pdfProg || {}).forEach(function (k) { put('pdfprog', k, state.pdfProg[k]); });
   put('plan', 'plan', planData(state.plan));
@@ -1756,6 +1812,18 @@ function applyRemote(records, m) {
       state.pdfProg[r.id] = r.data || { pct: 0 };
       changed++;
     }
+    else if (r.kind === 'realpdf') {
+      state.realPdfs = state.realPdfs || [];
+      const idx = state.realPdfs.findIndex(function (x) { return x.id === r.id; });
+      const rec = Object.assign({ id: r.id }, r.data || {});
+      if (idx >= 0) state.realPdfs[idx] = rec; else state.realPdfs.push(rec);
+      changed++;
+    }
+    else if (r.kind === 'exbind') {
+      state.exBindings = state.exBindings || {};
+      state.exBindings[r.id] = r.data || null;
+      changed++;
+    }
     else if (r.kind === 'score') {
       state.scores = state.scores || [];
       const idx = state.scores.findIndex(function (x) { return x.id === r.id; });
@@ -1808,6 +1876,17 @@ function collectOne(key) {
     if (!d) return null;
     return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
   }
+  if (kind === 'realpdf') {
+    const p = (state.realPdfs || []).find(function (x) { return x.id === id; });
+    if (!p) return null;
+    const d = pdfData(p);
+    return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
+  }
+  if (kind === 'exbind') {
+    const d = (state.exBindings || {})[id];
+    if (!d) return null;
+    return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
+  }
   if (kind === 'score') {
     const s = (state.scores || []).find(function (x) { return x.id === id; });
     if (!s) return null;
@@ -1824,6 +1903,8 @@ function removeLocal(kind, id) {
   else if (kind === 'wrong') state.wrong = state.wrong.filter(function (w) { return w.kind + ':' + w.qid !== id; });
   else if (kind === 'daily') delete state.daily[id];
   else if (kind === 'pdf') state.pdfs = (state.pdfs || []).filter(function (p) { return p.id !== id; });
+  else if (kind === 'realpdf') state.realPdfs = (state.realPdfs || []).filter(function (p) { return p.id !== id; });
+  else if (kind === 'exbind') delete (state.exBindings || {})[id];
   else if (kind === 'pdfprog') delete (state.pdfProg || {})[id];
   else if (kind === 'score') state.scores = (state.scores || []).filter(function (s) { return s.id !== id; });
 }
@@ -2591,9 +2672,8 @@ function recommendToday() {
 /* 严格轮次门禁：第 r 轮全部完成之前，任何课都不能进入第 r+1 轮。 */
 function roundGate(subject) {
   const scoped = state.courses.filter(function (c) { return c.done && (subject == null || String(c.subject || '未分类') === String(subject)); });
-  const rounds = subject == null
-    ? Math.max(1, state.courses.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0) || planRounds())
-    : Math.max(1, planRounds(subject));
+  const roundScope = subject == null ? state.courses : state.courses.filter(function (c) { return String(c.subject || '未分类') === String(subject); });
+  const rounds = Math.max(1, roundScope.reduce(function (m, c) { return Math.max(m, courseRounds(c)); }, 0) || planRounds(subject));
   const empty = { rounds: rounds, round: 0, remaining: 0, allowed: 0, doneCourses: 0, lockedRounds: rounds, note: '' };
   if (!scoped.length) return Object.assign({}, empty, { note: '先标记课程「已完成」，学习轮次才会开始' });
   const reviewedOf = function (c) { return Math.max(0, Number(c.reviewed) || 0); };
@@ -2637,11 +2717,11 @@ function taskList() {
     .map(function (c) { return { cid: c.id, subject: c.subject, kind: 'learn', round: 0, ord: Number(c.ord) || 0 }; });
   const review = [];
   /* 每科轮次独立：按科目取 planRounds(subject)，0 = 该科不排该科轮次 */
-  const maxRounds = ordered.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0);
+  const maxRounds = ordered.reduce(function (m, c) { return Math.max(m, courseRounds(c)); }, 0);
   for (let r = 1; r <= maxRounds; r++) {
     ordered.forEach(function (c) {
       if (!c.done) return;
-      if (planRounds(c.subject) < r) return;
+      if (courseRounds(c) < r) return;
       if ((Number(c.reviewed) || 0) < r) review.push({ cid: c.id, subject: c.subject, kind: 'review', round: r, ord: Number(c.ord) || 0 });
     });
   }
@@ -2698,26 +2778,29 @@ function tasksDoneOn(date) {
 }
 /* 分科目：当前进行中的轮次 */
 function subjectRounds() {
-  const rounds = clamp(Math.round(Number(state.plan.reviewRounds) || 3), 1, 6);
   const doneCourses = state.courses.filter(c => c.done);
+  let globalRounds = 1;
   const out = [];
   subjectList().forEach(function (s) {
     const arr = doneCourses.filter(c => c.subject === s);
     if (!arr.length) return;
+    const rCount = Math.max(1, arr.reduce(function (m, c) { return Math.max(m, courseRounds(c)); }, 0));
+    globalRounds = Math.max(globalRounds, rCount);
     const rows = [];
-    for (let r = 1; r <= rounds; r++) {
-      const ok = arr.filter(c => (Number(c.reviewed) || 0) >= r).length;
-      rows.push({ r: r, ok: ok, total: arr.length, finished: ok === arr.length });
+    for (let r = 1; r <= rCount; r++) {
+      const pool = arr.filter(c => courseRounds(c) >= r);
+      const ok = pool.filter(c => (Number(c.reviewed) || 0) >= r).length;
+      rows.push({ r: r, ok: ok, total: pool.length, finished: pool.length > 0 && ok === pool.length });
     }
     const cur = rows.filter(x => !x.finished)[0] || null;
     out.push({
       subject: s, courses: arr.length, rows: rows,
-      current: cur ? cur.r : rounds, finished: !cur,
+      current: cur ? cur.r : rCount, finished: !cur,
       curOk: cur ? cur.ok : arr.length,
       doneRounds: rows.filter(x => x.finished).length
     });
   });
-  return { rounds: rounds, subjects: out };
+  return { rounds: globalRounds, subjects: out };
 }
 /* 按天打卡积分：按时 1 分 / 超前 2 分 / 逾期 0.8 − 0.1×(拖−1)，超 3 天后每天再 −0.3，最低 0 */
 /* 单天得分：超前 2 / 按时 1 / 逾期 0.8、0.7、0.6，之后每天 −0.3（第 4 天 0.3、第 5 天 0） */
@@ -2926,11 +3009,12 @@ function planInfo() {
     return a + (c ? courseMinutes(c).min : fallbackMin);
   }, 0);
   const rounds = planRounds();
-  const reviewTotal = state.courses.reduce(function (a, c) { return a + planRounds(c.subject); }, 0);
+  const reviewTotal = state.courses.reduce(function (a, c) { return a + courseRounds(c); }, 0);
   const perSubject = subjectListInCourses().map(function (s) {
-    const n = state.courses.filter(function (c) { return String(c.subject || '未分类') === s; }).length;
-    const r = planRounds(s);
-    return { subject: s, courses: n, rounds: r, total: n * r };
+    const list = state.courses.filter(function (c) { return String(c.subject || '未分类') === s; });
+    const total = list.reduce(function (a, c) { return a + courseRounds(c); }, 0);
+    const r = list.length ? Math.max.apply(null, list.map(courseRounds)) : planRounds(s);
+    return { subject: s, courses: list.length, rounds: r, total: total };
   });
   return {
     exam: exam, daysLeft: daysLeft, remaining: remaining, quota: quota,
@@ -2966,13 +3050,13 @@ function subjectQueues() {
     list.forEach(function (c) {
       if (!c.done) arr.push({ cid: c.id, subject: s, kind: 'learn', round: 0, ord: Number(c.ord) || 0 });
     });
-    const R = planRounds(s);
-    for (let r = 1; r <= R; r++) {
-      list.forEach(function (c) {
-        if (!c.done) return;
+    list.forEach(function (c) {
+      if (!c.done) return;
+      const R = courseRounds(c);
+      for (let r = 1; r <= R; r++) {
         if ((Number(c.reviewed) || 0) < r) arr.push({ cid: c.id, subject: s, kind: 'review', round: r, ord: Number(c.ord) || 0 });
-      });
-    }
+      }
+    });
     if (arr.length) q.set(s, arr);
   });
   return q;
@@ -3192,6 +3276,7 @@ function render() {
   /* 学习轮次输入框正在编辑时先不重绘，避免同步/轮询把刚输入的值刷掉 */
   const ae = document.activeElement;
   if (ae && ae.closest && (ae.closest('form[data-form="rounds"]') || ae.closest('form[data-form="subjects"]'))) { pendingRenderWhileEditing = true; return; }
+  if (ae && ae.matches && (ae.matches('[data-subj-rounds]') || ae.matches('[data-chap-rounds]'))) { pendingRenderWhileEditing = true; return; }
   pendingRenderWhileEditing = false;
   ensureCourseSubjectLinks();
   applyTitle();
@@ -3203,13 +3288,27 @@ function render() {
   let html = '';
   switch (tabNow()) {
     case 'courses': html = viewCourses(); break;
-    case 'exercise': html = viewBank('exercise'); break;
+    case 'exercise': html = viewExercise(); break;
     case 'real': html = viewBank('real'); break;
     case 'plan': html = viewPlan(); break;
     case 'review': html = viewReview(); break;
     default: html = viewOverview();
   }
   v.innerHTML = html;
+  const exPdfInput = document.getElementById('exPdfFile');
+  if (exPdfInput) {
+    exPdfInput.addEventListener('change', function () {
+      const fs = Array.prototype.slice.call(exPdfInput.files || []);
+      if (fs.length) handleExercisePdfFiles(fs);
+    });
+  }
+  const realPdfInput = document.getElementById('realPdfFile');
+  if (realPdfInput) {
+    realPdfInput.addEventListener('change', function () {
+      const fs = Array.prototype.slice.call(realPdfInput.files || []);
+      if (fs.length) handleRealPdfFiles(fs);
+    });
+  }
   if (document.getElementById('scoreChart')) drawScoreChart();
 }
 
@@ -3292,6 +3391,68 @@ function pointsCard() {  const p = pointsInfo();
     '<p class="help" style="margin-top:8px">计分：按时 1 分、超前 2 分；逾期第 1 天 0.8 分，前 3 天每天再 −0.1（0.8 / 0.7 / 0.6）；拖过 3 天后每天再 −0.3（第 4 天 0.3 分、第 5 天 0 分），最低 0 分。按「计划日 → 实际首次完成日」结算，<b>结算当刻即写入积分快照</b>，之后改计划或改学习轮次都不会改动已结算的历史积分（顶栏与计划页显示同一份快照）。</p>' +
     '<p class="help" style="margin-top:6px">连续打卡 <b>' + checkinStreak() + '</b> 天：完成任务或有休息日（含补打卡）都算打卡，休息日不打断连续。</p></div>';
 }
+/* 总览：时间 ↔ 课程 / 习题 / 真题 对应表（未来 7 天） */
+function realScheduleMap() {
+  const ids = (state.realPlan && state.realPlan.ids) || [];
+  if (!ids.length || !Number(state.realPlan.confirmedAt)) return {};
+  const qs = ids.map(function (id) { return findQuestion('real', id); }).filter(Boolean);
+  const pending = [];
+  qs.forEach(function (q) {
+    const target = Math.max(1, Number(q.reviewTarget) || 1), done = Number(q.reviewDone) || 0;
+    for (let r = done + 1; r <= target; r++) pending.push({ id: q.id, name: q.name || String(q.stem || '').slice(0, 24), subject: q.subject || '未分类', round: r });
+  });
+  if (!pending.length) return {};
+  const today = todayStr(), exam = state.plan.examDate || '';
+  let days = 7;
+  if (exam) { const dl = diffDays(today, exam); if (dl > 0) days = dl; }
+  const map = {};
+  let idx = 0;
+  for (let i = 0; i < days && idx < pending.length; i++) {
+    const d = addDays(today, i);
+    const left = Math.max(1, days - i);
+    const quota = Math.ceil((pending.length - idx) / left);
+    map[d] = pending.slice(idx, idx + quota);
+    idx += quota;
+  }
+  return map;
+}
+function studyMapCard() {
+  const today = todayStr();
+  const rows = scheduleRows(planInfo());
+  const byDate = {};
+  rows.forEach(function (r) { byDate[r.date] = r; });
+  const exMap = exerciseScheduleMap();
+  const reMap = realScheduleMap();
+  const days = [];
+  for (let i = 0; i < 7; i++) days.push(addDays(today, i));
+  const any = days.some(function (d) {
+    const r = byDate[d];
+    return (r && r.tasks && r.tasks.length) || (exMap[d] && exMap[d].length) || (reMap[d] && reMap[d].length);
+  });
+  if (!any) return '';
+  const body = days.map(function (d) {
+    const r = byDate[d];
+    const tasks = (r && r.tasks || []).map(function (t) {
+      const c = findCourse(t.id);
+      const sj = t.subject || (c && c.subject) || '未分类';
+      return '<span class="badge blue">' + esc(sj) + '</span> ' + esc(t.name || (c && c.name) || '') +
+        (t.kind === 'learn' ? ' · 听课' : ' · 第 ' + (t.round || 1) + ' 轮');
+    }).join('<br>') || '<span class="muted">—</span>';
+    const exs = (exMap[d] || []).map(function (x) {
+      return '《' + esc(x.name || '习题册') + '》 ' + esc(x.chapter || '') + ' 第 ' + x.from + '–' + x.to + ' 页';
+    }).join('<br>') || '<span class="muted">—</span>';
+    const res = (reMap[d] || []).map(function (x) {
+      return '<span class="badge violet">' + esc(x.subject) + '</span> ' + esc(x.name || '') + ' 第 ' + x.round + ' 次';
+    }).join('<br>') || '<span class="muted">—</span>';
+    return '<tr' + (d === today ? ' class="today"' : '') + '><td>' + fmtDateCN(d) + (d === today ? ' <span class="badge blue">今天</span>' : '') + '</td>' +
+      '<td>' + tasks + '</td><td>' + exs + '</td><td>' + res + '</td></tr>';
+  }).join('');
+  return '<div class="card study-map-card"><div class="section-title"><h2>学习安排对照</h2><span class="spacer"></span>' +
+      '<span class="small muted">未来 7 天 · 时间 → 课程 / 习题 / 真题</span></div>' +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>日期</th><th>课程</th><th>习题（PDF 页码）</th><th>真题</th></tr></thead><tbody>' +
+      body + '</tbody></table></div>' +
+    '<p class="help" style="margin-top:8px">章节学习轮次可在「课程」页每章右侧设置（留空沿用科目/默认轮次）；习题优先级：手动指定 → 目录匹配 → 按章序估算；真题按已确认计划的待复习次数均摊。</p></div>';
+}
 function viewOverview() {
   const st = overallStats();
   const plan = planInfo();
@@ -3370,6 +3531,7 @@ function viewOverview() {
     '</div>' +
     '<div class="grid cols-4">' + statCards + '</div>' +
     todayTask +
+    studyMapCard() +
     '<div class="card"><div class="section-title"><h2>分科目进度</h2><span class="spacer"></span>' +
       '<span class="small muted">点击科目展开分项</span></div>' + accList + '</div>' +
     subjectRoundsCard() +
@@ -3411,7 +3573,7 @@ function lessonRow(c) {
   const cm = courseMinutes(c);
   meta.push('<button class="badge ' + (cm.estimated ? 'amber' : '') + '" data-act="edit-min" data-id="' + c.id + '" title="点击修改预计时长">' +
     cm.min + ' 分钟' + (cm.estimated ? '·估算' : '') + '</button>');
-  const rounds = planRounds(c.subject);
+  const rounds = courseRounds(c);
   const doneRounds = Math.min(rounds, Number(c.reviewed) || 0);
   const gate = roundGate(c.subject);
   const nextLocked = c.done && doneRounds < rounds && (doneRounds + 1) > gate.allowed;
@@ -3665,10 +3827,15 @@ function viewCourses() {
       chapters.forEach(function (arr, chapter) {
         const cDone = arr.filter(c => c.done).length;
         const cOpen = !!state.open['c:' + subject + '|' + chapter];
+        const ck = chapterRoundKey(subject, chapter);
+        const crRaw = state.plan && state.plan.chapterRounds ? state.plan.chapterRounds[ck] : undefined;
+        const crVal = (crRaw !== undefined && crRaw !== null) ? crRaw : '';
         chapHTML += '<div class="node ' + (cOpen ? 'open' : '') + '">' +
           '<div class="node-head" data-act="toggle-chapter" data-key="' + esc(subject + '|' + chapter) + '">' +
             '<span class="chev">▶</span>' +
             '<span class="t">' + esc(chapter) + ' <span class="badge">' + cDone + '/' + arr.length + '</span></span>' +
+            '<span class="subj-round" title="本章学习轮次：0–6；留空沿用科目/默认轮次">章轮次' +
+              '<input type="number" min="0" max="6" step="1" data-chap-rounds="' + esc(ck) + '" value="' + esc(crVal) + '" placeholder="' + planRounds(subject) + '"></span>' +
             '<button class="rew-name" data-act="rename-chapter" data-key="' + esc(subject + '|' + chapter) + '" title="重命名本章">改名</button>' +
             '<button class="del-mini" data-act="del-chapter" data-key="' + esc(subject + '|' + chapter) + '" title="删除本章全部课程">✕</button>' +
           '</div>' +
@@ -4071,6 +4238,77 @@ function kbPanel(kind) {
   '</details>';
 }
 
+function realPdfCard() {
+  const pdfs = state.realPdfs || [];
+  const rows = pdfs.map(function (p) {
+    return '<div class="rvline" style="gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<span class="badge blue">真题 PDF</span>' +
+      '<span class="small">' + esc(p.name || p.fileName || '真题 PDF') + '</span>' +
+      '<span class="chip">' + (Number(p.pageCount) || 0) + ' 页</span>' +
+      (p.subject && p.subject !== '未分类' ? '<span class="badge violet">' + esc(p.subject) + '</span>' : '') +
+      '<span class="spacer"></span>' +
+      '<button class="btn sm ghost" data-act="real-pdf-view" data-pdf="' + esc(p.id) + '">打开 PDF</button>' +
+      '<button class="btn sm danger" data-act="del-real-pdf" data-pdf="' + esc(p.id) + '">删除</button>' +
+    '</div>';
+  }).join('');
+  return '<div class="card"><div class="section-title"><h2>真题 PDF 资料库</h2>' +
+    '<span class="badge">共 ' + pdfs.length + ' 份</span><span class="spacer"></span>' +
+    '<label class="btn primary" style="cursor:pointer">＋ 上传真题 PDF' +
+      '<input type="file" id="realPdfFile" accept=".pdf,application/pdf" multiple style="display:none"></label></div>' +
+    '<p class="help" style="margin:0">上传的真题 PDF 会保存在工作台资料库（可多份、刷新后仍在；浏览器只保存目录与已提取文字，原文需本机助手打开 PDF 文件）。</p>' +
+    '<div id="realPdfStatus" class="help" style="margin-top:8px"></div>' +
+    (rows ? '<div class="stack" style="margin-top:8px">' + rows + '</div>' : '') +
+  '</div>';
+}
+async function handleRealPdfFiles(files) {
+  const list = Array.prototype.slice.call(files || []);
+  if (!list.length) return;
+  const statusEl = function () { return document.getElementById('realPdfStatus'); };
+  let ok = 0, fail = 0;
+  for (let i = 0; i < list.length; i++) {
+    const file = list[i];
+    if (statusEl()) statusEl().textContent = '正在读取《' + file.name + '》…';
+    try {
+      const buf = await readAsArrayBuffer(file);
+      const bytes = new Uint8Array(buf);
+      let pages = [];
+      try { pages = await extractPdfPages(bytes); } catch (e) { pages = []; }
+      let info = { pageCount: pages.length, chapters: [], pages: [], subject: '未分类' };
+      try { if (pages.length) info = analyzePdfPages(pages, file.name) || info; } catch (e2) {}
+      const existing = (state.realPdfs || []).find(function (p) { return p.fileName === file.name || p.name === file.name; });
+      const rec = {
+        id: existing ? existing.id : uid('rpdf'),
+        name: file.name, fileName: file.name,
+        pageCount: Number(info.pageCount) || pages.length || 0,
+        subject: info.subject || '未分类',
+        chapters: (info.chapters || []).slice(0, 120),
+        pages: (info.pages || pages || []).map(function (x) { return { p: x.p, chapter: x.chapter || '', text: String(x.text || '').slice(0, 1200) }; }).slice(0, 400),
+        addedAt: Date.now(), path: '', toc: !!info.toc
+      };
+      state.realPdfs = state.realPdfs || [];
+      if (existing) state.realPdfs[state.realPdfs.indexOf(existing)] = rec;
+      else state.realPdfs.push(rec);
+      save(true);
+      ok++;
+      const msg = '已上传真题 PDF《' + rec.name + '》：' + (rec.pageCount || 0) + ' 页';
+      toast(msg, 'ok');
+      if (statusEl()) statusEl().textContent = msg;
+    } catch (err) {
+      console.error(err);
+      fail++;
+      const em = '《' + file.name + '》读取失败：' + (err && err.message ? err.message : err);
+      if (statusEl()) statusEl().textContent = em;
+      toast('真题 PDF 读取失败：' + em, 'err');
+    }
+  }
+  const inp = document.getElementById('realPdfFile');
+  if (inp) inp.value = '';
+  render();
+  if (ok) {
+    const el = statusEl();
+    if (el) el.textContent = '已上传 ' + ok + ' 份真题 PDF' + (fail ? '，失败 ' + fail + ' 份' : '') + '（刷新后仍在）。';
+  }
+}
 function viewBank(kind) {
   const qs = bankOf(kind);
   const done = qs.filter(q => Number(q.reviewDone) >= (Number(q.reviewTarget) || 1)).length;
@@ -4090,7 +4328,7 @@ function viewBank(kind) {
       '<button class="btn teal" data-act="practice" data-kind="' + kind + '"' + (filtered.length ? '' : ' disabled') + '>开始练习（' + filtered.length + '）</button>' +
     '</div>' +
     kbPanel(kind) +
-    (kind === 'real' ? scoreCard() : '') +
+    (kind === 'real' ? realPdfCard() + scoreCard() : '') +
     (kind === 'exercise' ? exercisePlanCard() : '') +
     '<div class="row" style="margin-bottom:12px">' +
       '<input class="search" type="text" placeholder="搜索题干 / 答案 / 章节…" value="' + esc(b.q) + '" data-filter data-kind="' + kind + '" data-field="q">' +
@@ -4114,6 +4352,88 @@ function viewBank(kind) {
 }
 
 
+/* ---------- 习题：只有习题册 PDF 与完成提醒（不再提供题目练习） ---------- */
+function viewExercise() {
+  const pdfs = state.pdfs || [];
+  return '<div class="grid">' +
+    '<div class="card">' +
+      '<div class="section-title"><h2>习题册 PDF</h2>' +
+        '<span class="badge">共 ' + pdfs.length + ' 份</span>' +
+        '<span class="spacer"></span>' +
+        '<label class="btn primary" style="cursor:pointer">＋ 上传习题册 PDF' +
+          '<input type="file" id="exPdfFile" accept=".pdf,application/pdf" multiple style="display:none"></label>' +
+      '</div>' +
+      '<p class="help" style="margin:0">上传习题册 PDF（有目录页时自动读取「章节名称 + 页码」）。把视频课程对应章节标记完成后，系统会在下方、课表「按天打卡」和总览提醒对应习题页码。支持一次选多份，同名文件会覆盖目录。</p>' +
+      '<div id="exPdfStatus" class="help" style="margin-top:8px"></div>' +
+    '</div>' +
+    exercisePlanCard() +
+  '</div>';
+}
+async function handleExercisePdfFiles(files) {
+  const list = Array.prototype.slice.call(files || []);
+  if (!list.length) return;
+  const statusEl = function () { return document.getElementById('exPdfStatus'); };
+  let ok = 0, fail = 0;
+  for (let i = 0; i < list.length; i++) {
+    const file = list[i];
+    if (statusEl()) statusEl().textContent = '正在读取《' + file.name + '》…';
+    try {
+      const buf = await readAsArrayBuffer(file);
+      const bytes = new Uint8Array(buf);
+      let pages = await extractPdfPages(bytes);
+      let text = pages.map(function (p) { return p.text; }).join('\n').trim();
+      let q = textQuality(text);
+      if (!text || q.cjk < 10) {
+        if (statusEl()) statusEl().textContent = '《' + file.name + '》没有文字层，尝试 OCR（需联网，首次会下载识别库）…';
+        try {
+          pages = await ocrPdfPages(bytes, { maxPages: 20, lang: (state.meta && state.meta.ocrLang) || 'chi_sim',
+            onProgress: function (done, total, msg) { if (statusEl()) statusEl().textContent = 'OCR ' + done + '/' + total + ' · ' + msg; } });
+          text = pages.map(function (p) { return p.text; }).join('\n').trim();
+          q = textQuality(text);
+        } catch (ocrErr) {
+          throw new Error('没有提取到文字，OCR 也失败（' + (ocrErr && ocrErr.message ? ocrErr.message : ocrErr) + '）；请上传带文字层的 PDF，或在计划页用 OCR');
+        }
+      }
+      if (!text || q.cjk < 10) throw new Error('没有提取到可用的中文文字（可能是扫描版）');
+      const info = analyzePdfPages(pages, file.name);
+      if (!info.pageCount) throw new Error('PDF 没有读取到页面');
+      const existing = (state.pdfs || []).find(function (p) { return p.fileName === file.name || p.name === file.name; });
+      const rec = {
+        id: existing ? existing.id : uid('pdf'),
+        name: file.name,
+        fileName: file.name,
+        pageCount: info.pageCount,
+        subject: info.subject || '未分类',
+        chapters: (info.chapters || []).slice(0, 120),
+        pages: (info.pages || []).map(function (x) { return { p: x.p, chapter: x.chapter || '', text: String(x.text || '').slice(0, 1200) }; }).slice(0, 120),
+        addedAt: Date.now(), path: '', toc: !!info.toc
+      };
+      state.pdfs = state.pdfs || [];
+      if (existing) state.pdfs[state.pdfs.indexOf(existing)] = rec;
+      else state.pdfs.push(rec);
+      syncExerciseReminders();
+      save(true);
+      ok++;
+      const msg = '已上传《' + rec.name + '》：' + rec.pageCount + ' 页，' + (rec.chapters.length ? '读取到 ' + rec.chapters.length + ' 个目录章节' : '没有识别到目录（将按章序估算）');
+      toast(msg, rec.chapters.length ? 'ok' : 'warn');
+      if (statusEl()) statusEl().textContent = msg;
+    } catch (err) {
+      console.error(err);
+      fail++;
+      const em = '《' + file.name + '》读取失败：' + (err && err.message ? err.message : err);
+      if (statusEl()) statusEl().textContent = em;
+      toast('PDF 读取失败：' + em, 'err');
+    }
+  }
+  const inp = document.getElementById('exPdfFile');
+  if (inp) inp.value = '';
+  render();
+  if (ok) {
+    const el = statusEl();
+    if (el) el.textContent = '已上传 ' + ok + ' 份习题册 PDF' + (fail ? '，失败 ' + fail + ' 份' : '') + '（刷新后仍在）。';
+  }
+}
+
 /* ---------- 习题：按课程进度安排页数 ---------- */
 function exerciseReminderStatus(pct, doneTo, from, to) {
   const p = Number(pct) || 0;
@@ -4124,12 +4444,13 @@ function exerciseReminderStatus(pct, doneTo, from, to) {
 function exerciseReminderHtml(r, compact) {
   const st = r.status || exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
   const cls = st.code === 'done' ? 'green' : (st.code === 'doing' ? 'amber' : '');
-  const basis = r.basis && r.basis !== '章节匹配'
-    ? ' <span class="badge amber" title="目录里没找到同名章节，按章节顺序估算页码">目录未匹配·按章序估算</span>'
+  const basisText = r.basis === '手动绑定' ? '手动绑定' : (r.noDir ? '无目录·按章序估算' : (r.basis && r.basis !== '章节匹配' ? '目录未匹配·按章序估算' : ''));
+  const basis = basisText
+    ? ' <span class="badge ' + (r.basis === '手动绑定' ? 'green' : 'amber') + '" title="' + esc(basisText) + '">' + esc(basisText) + '</span>'
     : '';
-  return '<span class="small">已完成课程 <b>' + esc(r.chapter) + '</b> → 对应习题 <b>第 ' + r.from + '–' + r.to + ' 页</b>' +
-    (compact ? '' : ' <span class="badge ' + cls + '">' + esc(st.label) + '</span>') +
-    (compact ? ' <span class="badge ' + cls + '">' + esc(st.label) + '</span>' : '') + basis + '</span>';
+  const pdfName = r.name || '习题册';
+  return '<span class="small">已完成课程 <b>' + esc(r.chapter) + '</b> → 对应习题《<b>' + esc(pdfName) + '</b>》<b>第 ' + r.from + '–' + r.to + ' 页</b>' +
+    '<span class="badge ' + cls + '">' + esc(st.label) + '</span>' + basis + '</span>';
 }
 function syncExerciseReminders(list) {
   if (!state.pdfProg) state.pdfProg = {};
@@ -4210,7 +4531,7 @@ function exerciseScheduleMap() {
   const rem = info.recs.map(function (r) {
     const st = exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
     return { key: r.key, subject: r.subject, chapter: r.chapter, pdfId: r.pdfId, name: r.name, next: r.doneTo + 1, to: r.to,
-      fullFrom: r.from, fullTo: r.to, status: st.code, statusLabel: st.label, basis: r.basis };
+      fullFrom: r.from, fullTo: r.to, status: st.code, statusLabel: st.label, basis: r.basis, noDir: !!r.noDir, directoryUnmatched: !!r.directoryUnmatched };
   });
   let total = info.totalRemain;
   for (let i = 0; i < n && total > 0; i++) {
@@ -4224,7 +4545,7 @@ function exerciseScheduleMap() {
       if (r.next > r.to) continue;
       const take = Math.min(quota, r.to - r.next + 1);
       list.push({ key: r.key, subject: r.subject, chapter: r.chapter, pdfId: r.pdfId, name: r.name, from: r.next, to: r.next + take - 1,
-        fullFrom: r.fullFrom, fullTo: r.fullTo, status: r.status, statusLabel: r.statusLabel, basis: r.basis });
+        fullFrom: r.fullFrom, fullTo: r.fullTo, status: r.status, statusLabel: r.statusLabel, basis: r.basis, noDir: r.noDir, directoryUnmatched: r.directoryUnmatched });
       r.next += take; quota -= take; total -= take;
     }
     if (list.length) map[d] = list;
@@ -4232,7 +4553,8 @@ function exerciseScheduleMap() {
   return map;
 }
 function openPdfViewer(id, page) {
-  const pdf = (state.pdfs || []).find(function (p) { return p.id === id; });
+  let pdf = (state.pdfs || []).find(function (p) { return p.id === id; });
+  if (!pdf) pdf = (state.realPdfs || []).find(function (p) { return p.id === id; });
   if (!pdf) { toast('没有找到这份 PDF，可能已被删除', 'warn'); return; }
   const pages = Array.isArray(pdf.pages) ? pdf.pages : [];
   const textHtml = pages.length
@@ -4314,7 +4636,7 @@ function exercisePlanCard() {
     '<span class="badge green">今日 ' + info.needToday + ' 页</span>' +
     '<span class="spacer"></span><span class="small muted">按已学完章节匹配 · ' + esc(info.daySource) + '</span></div>';
   if (!pdfs.length) {
-    html += '<div class="warnbox">还没有习题 PDF。点上面「从 PDF 导入」导入习题册（文字版自动识别；扫描版可手填页码或用 OCR）。导入后，学完一章课程会自动按页码安排习题。</div>';
+    html += '<div class="warnbox">还没有习题 PDF。点上方「上传习题册 PDF」上传带目录的习题册（文字版自动读取目录；扫描版会尝试 OCR）。上传后，标记课程章节完成会自动按页码安排习题。</div>';
   } else {
     if (!recs.length) {
       html += '<p class="help">已导入 ' + pdfs.length + ' 份 PDF。' +
@@ -4332,7 +4654,7 @@ function exercisePlanCard() {
         const startVal = r.pct > 0 ? r.doneTo : r.from;
         const st = r.status || exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
         const stCls = st.code === 'done' ? 'green' : (st.code === 'doing' ? 'amber' : '');
-        const basisTxt = r.basis === '章节匹配' ? '目录匹配' : (r.noDir ? '无目录·按章序估算' : '目录未匹配·按章序估算');
+        const basisTxt = r.basis === '手动绑定' ? '手动绑定' : (r.basis === '章节匹配' ? '目录匹配' : (r.noDir ? '无目录·按章序估算' : '目录未匹配·按章序估算'));
         return '<div class="rvline ex-row" data-ex-key="' + esc(r.key) + '">' +
           '<span class="badge violet">' + esc(r.subject) + '</span>' +
           '<span class="small">' + esc(r.chapter) + '</span>' +
@@ -4351,11 +4673,60 @@ function exercisePlanCard() {
     }
     html += '<details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">已导入的习题 PDF（' + pdfs.length + ' 份）</summary>' +
       '<div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">' + pdfs.map(function (p) {
-        return '<button class="btn sm ghost" data-act="pdf-view" data-pdf="' + esc(p.id) + '">' + esc(p.name) + '（' + (Number(p.pageCount) || 0) + ' 页）</button>';
+        return '<span class="row" style="gap:4px"><button class="btn sm ghost" data-act="pdf-view" data-pdf="' + esc(p.id) + '">' + esc(p.name) + '（' + (Number(p.pageCount) || 0) + ' 页）</button>' +
+          '<button class="btn sm danger" data-act="del-pdf" data-pdf="' + esc(p.id) + '">删除</button></span>';
       }).join('') + '</div></details>';
   }
-  html += '<p class="help" style="margin-top:8px">规则：只把「已学完（标记完成）」的章节计入；按匹配到的 PDF 页码范围，从今天到考试前一天均摊（没设考试日期或已过期时默认按 7 天均摊）。修改「已学到第几页」后，剩余页数会实时重算。</p></div>';
+  html += exerciseBindingCard();
+  html += '<p class="help" style="margin-top:8px">规则：只把「已学完（标记完成）」的章节计入；优先使用「手动指定对应章节」，其次按 PDF 目录自动匹配，最后按章序估算；按匹配到的 PDF 页码范围，从今天到考试前一天均摊（没设考试日期或已过期时默认按 7 天均摊）。修改「已学到第几页」后，剩余页数会实时重算。</p></div>';
   return html;
+}
+/* 手动指定对应章节：按「科目|章节」绑定到某份 PDF 的某个目录章节；优先于自动匹配与按章序估算 */
+function exerciseBindingCard() {
+  const pdfs = state.pdfs || [];
+  if (!pdfs.length || !state.courses.length) return '';
+  const map = new Map();
+  state.courses.forEach(function (c) {
+    const key = chapterRoundKey(c.subject, c.chapter);
+    if (!map.has(key)) map.set(key, { key: key, subject: c.subject || '未分类', chapter: c.chapter || '' });
+  });
+  const rows = Array.from(map.values()).map(function (ch) {
+    const cur = state.exBindings && state.exBindings[ch.key];
+    let opts = '<option value="">自动匹配（默认）</option>';
+    pdfs.forEach(function (p) {
+      (p.chapters || []).forEach(function (pc) {
+        const val = p.id + '::' + pc.chapter;
+        const sel = cur && cur.pdfId === p.id && cur.chapter === pc.chapter ? ' selected' : '';
+        opts += '<option value="' + esc(val) + '"' + sel + '>' + esc((p.name || 'PDF') + ' · ' + pc.chapter + '（第 ' + pc.from + '–' + pc.to + ' 页）') + '</option>';
+      });
+    });
+    return '<div class="rvline" style="gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<span class="badge violet">' + esc(ch.subject) + '</span>' +
+      '<span class="small">' + esc(ch.chapter) + '</span>' +
+      '<span class="spacer"></span>' +
+      '<label class="small muted">手动指定对应章节<select data-ex-bind="' + esc(ch.key) + '" style="max-width:360px">' + opts + '</select></label>' +
+    '</div>';
+  }).join('');
+  return '<details class="ex-bind-wrap" style="margin-top:8px"><summary class="small muted" style="cursor:pointer">手动指定对应章节（' + (rows.split('data-ex-bind=').length - 1) + ' 个章节；优先于自动匹配）</summary>' +
+    '<div class="stack" style="margin-top:6px">' + rows + '</div>' +
+    '<p class="help" style="margin-top:6px">规则：手选后，该课程章节完成时只按这份 PDF 的所选目录章节页码生成提醒；选回「自动匹配」可恢复自动匹配/按章序估算。修改绑定不会清除已有「已学到第几页」进度。</p></details>';
+}
+function setExBinding(courseKey, val) {
+  if (!state.exBindings) state.exBindings = {};
+  const raw = String(val || '');
+  if (!raw) {
+    delete state.exBindings[courseKey];
+  } else {
+    const i = raw.indexOf('::');
+    if (i > 0) {
+      const pdfId = raw.slice(0, i), chapter = raw.slice(i + 2);
+      if (pdfId && chapter) state.exBindings[courseKey] = { pdfId: pdfId, chapter: chapter, updatedAt: Date.now() };
+    }
+  }
+  syncExerciseReminders();
+  save(true);
+  render();
+  toast(raw ? '已手动指定对应章节' : '已恢复自动匹配', 'ok');
 }
 
 /* ---------- 成绩录入与成绩曲线 ---------- */
@@ -4552,7 +4923,7 @@ function toggleCourseDone(c) {
   return !!c.done;
 }
 function completeCourseRound(c, round) {
-  const rounds = planRounds(c.subject);
+  const rounds = courseRounds(c);
   const cur = Number(c.reviewed) || 0;
   if (!c.done) { toast('先标记「已完成」再复习', 'warn'); return false; }
   if (rounds === 0) { toast('「' + (c.subject || '未分类') + '」的学习轮次设为 0，不排该科轮次', 'warn'); return false; }
@@ -4600,10 +4971,11 @@ function dayCards(rows) {
           const st = x.status || 'todo';
           const stCls = st === 'done' ? 'green' : (st === 'doing' ? 'amber' : '');
           const eff = x.fullFrom || x.from, effTo = x.fullTo || x.to;
-          return '<span class="ex-tag"><span class="badge teal">习题</span> 已完成课程 <b>' + esc(x.chapter) + '</b> → 对应习题 <b>第 ' + eff + '–' + effTo +
+          const bTxt = x.noDir ? '无目录·按章序估算' : (x.basis && x.basis !== '章节匹配' ? '目录未匹配·按章序估算' : '');
+          return '<span class="ex-tag"><span class="badge teal">习题</span> 已完成课程 <b>' + esc(x.chapter) + '</b> → 对应习题《<b>' + esc(x.name || '习题册') + '</b>》<b>第 ' + eff + '–' + effTo +
             ' 页</b> <span class="badge ' + stCls + '">' + esc(x.statusLabel || '未开始') + '</span>' +
             ((x.from !== eff || x.to !== effTo) ? ' <span class="small muted">今日 ' + x.from + '–' + x.to + ' 页</span>' : '') +
-            (x.basis && x.basis !== '章节匹配' ? ' <span class="badge amber">目录未匹配·按章序估算</span>' : '') + '</span>';
+            (bTxt ? ' <span class="badge amber">' + esc(bTxt) + '</span>' : '') + '</span>';
         }).join('') + '</div>'
       : '';
     const finished = completedCoursesOn(r.date);
@@ -4845,15 +5217,15 @@ function reminderCard() {
 function reviewInfo() {
   const doneCourses = state.courses.filter(function (c) { return c.done; });
   /* 每科轮次可能不同：总轮数取各科最大值；每轮的「应复习门数」只统计该科轮次 >= r 的课 */
-  const rounds = Math.max(1, doneCourses.reduce(function (m, c) { return Math.max(m, planRounds(c.subject)); }, 0) || planRounds());
+  const rounds = Math.max(1, doneCourses.reduce(function (m, c) { return Math.max(m, courseRounds(c)); }, 0) || planRounds());
   const rows = [];
   for (let r = 1; r <= rounds; r++) {
-    const pool = doneCourses.filter(function (c) { return planRounds(c.subject) >= r; });
+    const pool = doneCourses.filter(function (c) { return courseRounds(c) >= r; });
     const ok = pool.filter(function (c) { return (Number(c.reviewed) || 0) >= r; }).length;
     rows.push({ r: r, ok: ok, total: pool.length, pct: pool.length ? Math.round(ok * 100 / pool.length) : 0 });
   }
   const cur = rows.filter(function (x) { return x.total > 0 && x.ok < x.total; })[0] || rows[rows.length - 1] || { r: 1 };
-  const pending = doneCourses.filter(function (c) { return planRounds(c.subject) >= cur.r && (Number(c.reviewed) || 0) < cur.r; });
+  const pending = doneCourses.filter(function (c) { return courseRounds(c) >= cur.r && (Number(c.reviewed) || 0) < cur.r; });
   return { rounds: rounds, doneCourses: doneCourses, rows: rows, current: cur.r, pending: pending };
 }
 function reviewRoundsCard() {
@@ -4973,7 +5345,7 @@ function dismissModal() {
 }
 
 document.addEventListener('click', function (e) {
-  if (e.target.closest && e.target.closest('[data-subj-rounds]')) return;
+  if (e.target.closest && (e.target.closest('[data-subj-rounds]') || e.target.closest('[data-chap-rounds]'))) return;
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const act = el.dataset.act;
@@ -5132,7 +5504,7 @@ document.addEventListener('click', function (e) {
       let n = 0;
       state.courses.forEach(function (c) {
         if (!c.done) return;
-        const goal = Math.min(planRounds(c.subject), r);   /* 每科轮次不同：不会超过该科上限 */
+        const goal = Math.min(courseRounds(c), r);   /* 每章轮次不同：不会超过该章上限 */
         if (goal <= 0) return;
         const cur = Number(c.reviewed) || 0;
         if (cur >= goal) return;
@@ -5369,6 +5741,37 @@ document.addEventListener('click', function (e) {
       openPdfViewer(el.dataset.pdf, Number(el.dataset.page) || 0);
       break;
     }
+    case 'real-pdf-view': {
+      openPdfViewer(el.dataset.pdf, 0);
+      break;
+    }
+    case 'del-real-pdf': {
+      const pid = el.dataset.pdf;
+      const pdf = (state.realPdfs || []).find(function (p) { return p.id === pid; });
+      if (!pdf) { toast('没有找到这份真题 PDF', 'warn'); break; }
+      askConfirm('删除真题 PDF「' + pdf.name + '」？', '删除', true).then(function (ok) {
+        if (!ok) return;
+        state.realPdfs = (state.realPdfs || []).filter(function (p) { return p.id !== pid; });
+        save(true); render();
+        toast('已删除真题 PDF「' + pdf.name + '」', 'ok');
+      });
+      break;
+    }
+    case 'del-pdf': {
+      const pid = el.dataset.pdf;
+      const pdf = (state.pdfs || []).find(function (p) { return p.id === pid; });
+      if (!pdf) { toast('没有找到这份 PDF', 'warn'); break; }
+      askConfirm('删除习题册「' + pdf.name + '」？\n只删除这份习题册及其目录，已有页面进度保留但不再提醒。', '删除', true).then(function (ok) {
+        if (!ok) return;
+        state.pdfs = (state.pdfs || []).filter(function (p) { return p.id !== pid; });
+        if (state.meta && state.meta.pdfsDeleted) state.meta.pdfsDeleted.push(pid); else { if (!state.meta) state.meta = {}; state.meta.pdfsDeleted = [pid]; }
+        syncExerciseReminders();
+        save(true);
+        render();
+        toast('已删除习题册「' + pdf.name + '」', 'ok');
+      });
+      break;
+    }
     case 'pdf-prog': {
       const key = el.dataset.key;
       const input = document.querySelector('[data-pdf-pct="' + key + '"]');
@@ -5511,13 +5914,23 @@ function applyRoundInputs(silent) {
     sr[name] = Math.max(0, Math.min(6, Math.round(n)));
   });
   state.plan.subjectRounds = sr;
+  const cr = Object.assign({}, state.plan.chapterRounds || {});
+  document.querySelectorAll('input[data-chap-rounds]').forEach(function (el) {
+    const key = el.getAttribute('data-chap-rounds');
+    const raw = String(el.value == null ? '' : el.value).trim();
+    if (!raw) { delete cr[key]; return; }
+    const n = Number(raw);
+    if (!isFinite(n)) return;
+    cr[key] = Math.max(0, Math.min(6, Math.round(n)));
+  });
+  state.plan.chapterRounds = cr;
   save(true);
   if (!silent) { /* 只在 blurs 时才重绘标签 */ }
 }
 document.addEventListener('input', function (e) {
   const el = e.target;
   if (!el || !el.closest) return;
-  if (el.matches('[data-subj-rounds]')) {
+  if (el.matches('[data-subj-rounds]') || el.matches('[data-chap-rounds]')) {
     clearTimeout(roundInputTimer);
     roundInputTimer = setTimeout(function () { applyRoundInputs(true); }, 260);
     return;
@@ -5528,7 +5941,8 @@ document.addEventListener('input', function (e) {
 });
 document.addEventListener('focusout', function (e) {
   const el = e.target;
-  if (!el || !el.closest || !el.closest('form[data-form="rounds"]')) return;
+  const roundBox = el && el.closest ? (el.closest('form[data-form="rounds"]') || el.closest('[data-subj-rounds]') || el.closest('[data-chap-rounds]')) : null;
+  if (!roundBox) return;
   applyRoundInputs(true);
   if (pendingRenderWhileEditing) setTimeout(function () { render(); }, 0);
 });
@@ -5569,6 +5983,15 @@ document.addEventListener('change', function (e) {
     toast('「' + nm + '」学习轮次已保存：' + planRounds(nm) + ' 轮', 'ok');
     return;
   }
+  const crEl = e.target.closest ? e.target.closest('[data-chap-rounds]') : null;
+  if (crEl) {
+    applyRoundInputs(true);
+    render();
+    const ck = crEl.getAttribute('data-chap-rounds');
+    const parts = ck.split('|');
+    toast('本章学习轮次已保存：' + planRounds(parts[0], ck.slice(parts[0].length + 1)) + ' 轮', 'ok');
+    return;
+  }
   const pick = e.target.closest ? e.target.closest('[data-classify]') : null;
   if (pick) {
     const c = findCourse(pick.dataset.classify);
@@ -5580,6 +6003,11 @@ document.addEventListener('change', function (e) {
       render();
       toast('已归到「' + (c.subject || '未分类') + '」', 'ok');
     }
+    return;
+  }
+  const bindEl = e.target.closest ? e.target.closest('[data-ex-bind]') : null;
+  if (bindEl) {
+    setExBinding(bindEl.getAttribute('data-ex-bind'), bindEl.value);
     return;
   }
   const cb = e.target.closest ? e.target.closest('[data-qcheck]') : null;
@@ -7909,38 +8337,116 @@ function chapterMatches(a, b) {
   return false;
 }
 function matchPdfChapters(chapters, courseChapter) {
-  return (chapters || []).filter(function (ch) { return chapterMatches(ch.chapter, courseChapter); });
+  const list = (chapters || []).filter(function (ch) { return chapterMatches(ch.chapter, courseChapter); });
+  if (list.length) return list;
+  /* 视频课程常见的章名是「第01章」（只有章号），习题册目录是「第一章 刑法论」：章号相同就对应 */
+  const k = normChapterCmp(courseChapter);
+  const m = k.match(/^第(\d+)[章编部]/);
+  if (!m) return list;
+  const num = m[1];
+  const re = new RegExp('^第' + num + '[章编部]');
+  const byNum = (chapters || []).filter(function (ch) { return re.test(normChapterCmp(ch.chapter)); });
+  return byNum;
+}
+/* 解析习题册目录页：「第一章 刑法论 ...... 1」这类「学习名称 + 点线 + 页码」。
+   返回目录条目（按出现顺序）。只有目录页才有两行以上「第X章 … 数字」或带点线的行，避免把正文页眉当目录。 */
+function parsePdfTocEntries(pages) {
+  const CN = '一二三四五六七八九十百零〇两0-9';
+  const entries = [];
+  let dotLines = 0;
+  (pages || []).forEach(function (pg) {
+    String(pg.text || '').split('\n').forEach(function (raw) {
+      const line = String(raw || '').replace(/\s+/g, '').trim();
+      if (!line) return;
+      const chRe = new RegExp('^(第([' + CN + ']+)[章编部])([^0-9]{1,60}?)[.·…．—_-]{2,}(\\d{1,4})$');
+      let m = line.match(chRe);
+      if (m) dotLines++;
+      if (!m) {
+        /* 无点线的目录：第一章刑法论1（需靠多行判断，见下方是否采用） */
+        const m2 = line.match(new RegExp('^(第([' + CN + ']+)[章编部])([\\u4e00-\\u9fa5A-Za-z、，,：:（）()·.．—_-]{1,50}?)(\\d{1,4})$'));
+        if (m2) m = m2;
+      }
+      if (!m) return;
+      const numStr = m[2];
+      const num = /^[0-9]+$/.test(numStr) ? Number(numStr) : cnNumToArabic(numStr);
+      const page = parseInt(m[4], 10);
+      if (!(num > 0) || !(page > 0)) return;
+      const title = String(m[3] || '').replace(/[.·…．\-—_]+$/g, '').replace(/\s+/g, ' ').trim();
+      entries.push({ chapter: (m[1] + (title ? ' ' + title : '')).replace(/\s+/g, ' ').trim(), page: page });
+    });
+  });
+  if (!entries.length) return [];
+  if (dotLines === 0 && entries.length < 3) return [];   /* 只有一行正文页眉，不当目录 */
+  const seen = {};
+  return entries.filter(function (e) {
+    const k = e.chapter + '|' + e.page;
+    if (seen[k]) return false;
+    seen[k] = 1; return true;
+  });
+}
+/* 目录条目 → 章页码范围（起点=目录页码，终点=下一章起点-1；最后一章到总页数或至少到起点） */
+function buildPdfTocChapters(entries, pageCount) {
+  const out = [];
+  entries.forEach(function (e, i) {
+    const from = e.page;
+    const nx = entries[i + 1];
+    let to;
+    if (nx) to = (nx.page > from) ? nx.page - 1 : from;
+    else to = Math.max(from, Number(pageCount) || from);
+    if (to < from) to = from;
+    out.push({ chapter: e.chapter, from: from, to: to });
+  });
+  return out;
 }
 function analyzePdfPages(pages, name) {
-  const CN = '一二三四五六七八九十百零0-9';
+  const CN = '一二三四五六七八九十百零〇两0-9';
   const chapterRe = new RegExp('(第\\s*[' + CN + ']+\\s*[章编部])\\s*(.*)$');
   let subject = '';
+  pages.forEach(function (pg) {
+    if (subject) return;
+    const lines = String(pg.text || '').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const d = detectSubjectIn(lines[i]);
+      if (d) { subject = d; break; }
+    }
+  });
+  /* 先看目录页：有目录就用目录里的学习名称 + 页码作为章节区间 */
+  const tocEntries = parsePdfTocEntries(pages);
+  const tocChapters = tocEntries.length ? buildPdfTocChapters(tocEntries, pages.length) : [];
   const list = [];
   let curChapter = '';
   pages.forEach(function (pg) {
     let chapter = curChapter;
-    const lines = pg.text.split('\n');
-    for (let i = 0; i < lines.length && i < 30; i++) {
-      const l = lines[i].trim();
-      if (!l) continue;
-      if (!subject) subject = detectSubjectIn(l) || '';
-      if (l.length <= 40) {
-        const cm = l.match(chapterRe);
-        if (cm) { chapter = (cm[1] + ' ' + cm[2]).trim(); break; }
+    if (tocChapters.length) {
+      const hit = tocChapters.filter(function (c) { return pg.p >= c.from && pg.p <= c.to; });
+      chapter = hit.length ? hit[hit.length - 1].chapter : '';
+    } else {
+      const lines = String(pg.text || '').split('\n');
+      for (let i = 0; i < lines.length && i < 30; i++) {
+        const l = lines[i].trim();
+        if (!l) continue;
+        if (l.length <= 40) {
+          const cm = l.match(chapterRe);
+          if (cm) { chapter = (cm[1] + ' ' + cm[2]).trim(); break; }
+        }
       }
     }
     curChapter = chapter;
     list.push({ p: pg.p, chapter: chapter });
   });
-  const chapters = [];
-  list.forEach(function (it) {
-    const k = normChapterKey(it.chapter);
-    if (!k) return;
-    const last = chapters[chapters.length - 1];
-    if (!last || normChapterKey(last.chapter) !== k) chapters.push({ chapter: it.chapter, from: it.p, to: it.p });
-    else last.to = it.p;
-  });
-  return { name: name || '', pageCount: pages.length, pages: list, chapters: chapters, subject: subject || '未分类' };
+  let chapters = [];
+  if (tocChapters.length) {
+    chapters = tocChapters;
+  } else {
+    list.forEach(function (it) {
+      const k = normChapterKey(it.chapter);
+      if (!k) return;
+      const last = chapters[chapters.length - 1];
+      if (!last || normChapterKey(last.chapter) !== k) chapters.push({ chapter: it.chapter, from: it.p, to: it.p });
+      else last.to = it.p;
+    });
+  }
+  return { name: name || '', pageCount: pages.length, pages: list, chapters: chapters, subject: subject || '未分类', toc: tocChapters.length > 0 };
 }
 /* 已学完章节 → PDF 页码范围；能对上章节文字就用章节匹配，否则按章序比例估算 */
 function pdfRecommendations() {
@@ -7962,9 +8468,21 @@ function pdfRecommendations() {
     done.forEach(function (dc) {
       let basis = '章节匹配';
       let from = 0, to = 0;
-      const hit = matchPdfChapters(pdf.chapters, dc.chapter);
-      /* 章节对不上，且 PDF 本身标注了别的科目 → 不硬凑 */
-      if (!hit.length && pdf.subject && pdf.subject !== '未分类' && pdf.subject !== dc.subject) return;
+      const bkey = dc.subject + '|' + dc.nk;
+      const rawBind = state.exBindings && state.exBindings[bkey];
+      const bind = (rawBind && (state.pdfs || []).some(function (p) { return p.id === rawBind.pdfId; })) ? rawBind : null;
+      if (bind && bind.pdfId && bind.pdfId !== pdf.id) return;
+      let hit = [];
+      let bound = false;
+      if (bind && bind.pdfId === pdf.id) {
+        const bch = (pdf.chapters || []).filter(function (ch) { return String(ch.chapter || '') === String(bind.chapter || ''); })[0];
+        if (bch) { hit = [bch]; bound = true; basis = '手动绑定'; }
+      }
+      if (!bound) {
+        hit = matchPdfChapters(pdf.chapters, dc.chapter);
+        /* 章节对不上，且 PDF 本身标注了别的科目 → 不硬凑 */
+        if (!hit.length && pdf.subject && pdf.subject !== '未分类' && pdf.subject !== dc.subject) return;
+      }
       if (hit.length) {
         from = hit[0].from;
         to = hit[hit.length - 1].to;
@@ -7983,7 +8501,7 @@ function pdfRecommendations() {
       out.push({
         key: key, pdfId: pdf.id, name: pdf.name, subject: dc.subject, chapter: dc.chapter,
         from: from, to: to, pageCount: pdf.pageCount, basis: basis, manual: !!pdf.manual, ocr: !!pdf.ocr, pct: Number(prog.pct) || 0,
-        noDir: !(pdf.chapters && pdf.chapters.length), directoryUnmatched: !hit.length
+        noDir: !(pdf.chapters && pdf.chapters.length), directoryUnmatched: !bound && !hit.length, manualBound: bound
       });
     });
   });
