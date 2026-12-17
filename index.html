@@ -769,7 +769,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
-const APP_BUILD = '2026-12-17-a';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
+const APP_BUILD = '2026-12-17-b';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -1025,7 +1025,8 @@ function defaultState() {
         real: { q: '', subject: '', status: '', year: '' }
       },
       overviewOpen: {},
-      dayOpen: {}
+      dayOpen: {},
+      exOpen: {}
     },
     meta: {
       createdAt: Date.now(),
@@ -1248,6 +1249,9 @@ function coerceState(raw) {
       });
     }
     if (raw.ui.overviewOpen && typeof raw.ui.overviewOpen === 'object') s.ui.overviewOpen = raw.ui.overviewOpen;
+    if (raw.ui.exOpen && typeof raw.ui.exOpen === 'object') {
+      ['bind', 'pdf'].forEach(function (k) { if (raw.ui.exOpen[k] !== undefined) s.ui.exOpen[k] = !!raw.ui.exOpen[k]; });
+    }
     if (raw.ui.dayOpen && typeof raw.ui.dayOpen === 'object') {
       Object.keys(raw.ui.dayOpen).forEach(function (d) {
         if (/^\d{4}-\d{2}-\d{2}$/.test(d)) s.ui.dayOpen[d] = !!raw.ui.dayOpen[d];
@@ -3423,8 +3427,20 @@ function studyMapCard() {
   rows.forEach(function (r) { byDate[r.date] = r; });
   const exMap = exerciseScheduleMap();
   const reMap = realScheduleMap();
+  const exam = state.plan.examDate || '';
   const days = [];
-  for (let i = 0; i < 7; i++) days.push(addDays(today, i));
+  let rangeNote = '';
+  let inclusiveExam = false;
+  if (exam) {
+    const dl = diffDays(today, exam);
+    if (dl <= 0) return '';
+    for (let i = 0; i <= dl; i++) days.push(addDays(today, i));
+    inclusiveExam = true;
+    rangeNote = '今天 → 考试日 ' + fmtDateCN(exam) + '（共 ' + days.length + ' 天）';
+  } else {
+    for (let i = 0; i < 7; i++) days.push(addDays(today, i));
+    rangeNote = '未设置考试日期 · 默认展示未来 7 天';
+  }
   const any = days.some(function (d) {
     const r = byDate[d];
     return (r && r.tasks && r.tasks.length) || (exMap[d] && exMap[d].length) || (reMap[d] && reMap[d].length);
@@ -3432,23 +3448,27 @@ function studyMapCard() {
   if (!any) return '';
   const body = days.map(function (d) {
     const r = byDate[d];
+    const isExamDay = inclusiveExam && d === exam;
+    const isToday = d === today;
     const tasks = (r && r.tasks || []).map(function (t) {
       const c = findCourse(t.id);
       const sj = t.subject || (c && c.subject) || '未分类';
       return '<span class="badge blue">' + esc(sj) + '</span> ' + esc(t.name || (c && c.name) || '') +
         (t.kind === 'learn' ? ' · 听课' : ' · 第 ' + (t.round || 1) + ' 轮');
-    }).join('<br>') || '<span class="muted">—</span>';
+    }).join('<br>') || (isExamDay ? '<span class="badge amber">考试日</span> <span class="muted">不安排新任务</span>' : '<span class="muted">—</span>');
     const exs = (exMap[d] || []).map(function (x) {
       return '《' + esc(x.name || '习题册') + '》 ' + esc(x.chapter || '') + ' 第 ' + x.from + '–' + x.to + ' 页';
     }).join('<br>') || '<span class="muted">—</span>';
     const res = (reMap[d] || []).map(function (x) {
       return '<span class="badge violet">' + esc(x.subject) + '</span> ' + esc(x.name || '') + ' 第 ' + x.round + ' 次';
     }).join('<br>') || '<span class="muted">—</span>';
-    return '<tr' + (d === today ? ' class="today"' : '') + '><td>' + fmtDateCN(d) + (d === today ? ' <span class="badge blue">今天</span>' : '') + '</td>' +
+    return '<tr' + (isToday ? ' class="today"' : '') + '><td>' + fmtDateCN(d) +
+      (isToday ? ' <span class="badge blue">今天</span>' : '') +
+      (isExamDay ? ' <span class="badge amber">考试日</span>' : '') + '</td>' +
       '<td>' + tasks + '</td><td>' + exs + '</td><td>' + res + '</td></tr>';
   }).join('');
   return '<div class="card study-map-card"><div class="section-title"><h2>学习安排对照</h2><span class="spacer"></span>' +
-      '<span class="small muted">未来 7 天 · 时间 → 课程 / 习题 / 真题</span></div>' +
+      '<span class="small muted">' + esc(rangeNote) + ' · 时间 → 课程 / 习题 / 真题</span></div>' +
     '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>日期</th><th>课程</th><th>习题（PDF 页码）</th><th>真题</th></tr></thead><tbody>' +
       body + '</tbody></table></div>' +
     '<p class="help" style="margin-top:8px">章节学习轮次可在「课程」页每章右侧设置（留空沿用科目/默认轮次）；习题优先级：手动指定 → 目录匹配 → 按章序估算；真题按已确认计划的待复习次数均摊。</p></div>';
@@ -3531,7 +3551,6 @@ function viewOverview() {
     '</div>' +
     '<div class="grid cols-4">' + statCards + '</div>' +
     todayTask +
-    studyMapCard() +
     '<div class="card"><div class="section-title"><h2>分科目进度</h2><span class="spacer"></span>' +
       '<span class="small muted">点击科目展开分项</span></div>' + accList + '</div>' +
     subjectRoundsCard() +
@@ -4149,7 +4168,8 @@ function questionItem(kind, q) {
 function renderBankList(kind) {
   const list = filteredQuestions(kind);
   if (!list.length) {
-    return '<div class="empty"><span class="em">📝</span><h3>没有符合条件的题目</h3>' +
+    const emptyEm = kind === 'real' ? '' : '<span class="em">📝</span>';
+    return '<div class="empty">' + emptyEm + '<h3>没有符合条件的题目</h3>' +
       '<p>可以手动添加，或从 PDF 批量导入；导入后会自动识别科目与章节。</p>' +
       '<div class="row" style="justify-content:center;margin-top:12px">' +
         '<button class="btn primary" data-act="add-q" data-kind="' + kind + '">＋ 添加题目</button>' +
@@ -4671,11 +4691,14 @@ function exercisePlanCard() {
         '</div>';
       }).join('') + '</div>';
     }
-    html += '<details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">已导入的习题 PDF（' + pdfs.length + ' 份）</summary>' +
-      '<div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">' + pdfs.map(function (p) {
+    const pdfOpen = !!(state.ui && state.ui.exOpen && state.ui.exOpen.pdf);
+    html += '<div class="ex-sec" style="margin-top:8px">' +
+      '<button type="button" class="btn sm ghost ex-toggle" data-act="ex-toggle" data-key="pdf" style="width:100%;justify-content:flex-start">' +
+        '<span class="chev">' + (pdfOpen ? '▾' : '▸') + '</span> 已导入的习题 PDF（' + pdfs.length + ' 份）</button>' +
+      (pdfOpen ? '<div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">' + pdfs.map(function (p) {
         return '<span class="row" style="gap:4px"><button class="btn sm ghost" data-act="pdf-view" data-pdf="' + esc(p.id) + '">' + esc(p.name) + '（' + (Number(p.pageCount) || 0) + ' 页）</button>' +
           '<button class="btn sm danger" data-act="del-pdf" data-pdf="' + esc(p.id) + '">删除</button></span>';
-      }).join('') + '</div></details>';
+      }).join('') + '</div>' : '') + '</div>';
   }
   html += exerciseBindingCard();
   html += '<p class="help" style="margin-top:8px">规则：只把「已学完（标记完成）」的章节计入；优先使用「手动指定对应章节」，其次按 PDF 目录自动匹配，最后按章序估算；按匹配到的 PDF 页码范围，从今天到考试前一天均摊（没设考试日期或已过期时默认按 7 天均摊）。修改「已学到第几页」后，剩余页数会实时重算。</p></div>';
@@ -4707,9 +4730,13 @@ function exerciseBindingCard() {
       '<label class="small muted">手动指定对应章节<select data-ex-bind="' + esc(ch.key) + '" style="max-width:360px">' + opts + '</select></label>' +
     '</div>';
   }).join('');
-  return '<details class="ex-bind-wrap" style="margin-top:8px"><summary class="small muted" style="cursor:pointer">手动指定对应章节（' + (rows.split('data-ex-bind=').length - 1) + ' 个章节；优先于自动匹配）</summary>' +
-    '<div class="stack" style="margin-top:6px">' + rows + '</div>' +
-    '<p class="help" style="margin-top:6px">规则：手选后，该课程章节完成时只按这份 PDF 的所选目录章节页码生成提醒；选回「自动匹配」可恢复自动匹配/按章序估算。修改绑定不会清除已有「已学到第几页」进度。</p></details>';
+  const bindOpen = !!(state.ui && state.ui.exOpen && state.ui.exOpen.bind);
+  return '<div class="ex-sec ex-bind-wrap" style="margin-top:8px">' +
+    '<button type="button" class="btn sm ghost ex-toggle" data-act="ex-toggle" data-key="bind" style="width:100%;justify-content:flex-start">' +
+      '<span class="chev">' + (bindOpen ? '▾' : '▸') + '</span> 手动指定对应章节（' + (rows.split('data-ex-bind=').length - 1) + ' 个章节；优先于自动匹配）</button>' +
+    (bindOpen ? '<div class="stack" style="margin-top:6px">' + rows + '</div>' +
+      '<p class="help" style="margin-top:6px">规则：手选后，该课程章节完成时只按这份 PDF 的所选目录章节页码生成提醒；选回「自动匹配」可恢复自动匹配/按章序估算。修改绑定不会清除已有「已学到第几页」进度。</p>' : '') +
+    '</div>';
 }
 function setExBinding(courseKey, val) {
   if (!state.exBindings) state.exBindings = {};
@@ -5147,6 +5174,7 @@ function viewPlan() {
       '</div>' + statusCard + reviewSummary + pointsLine +
     '</div>' +
     '<div class="card"><div class="section-title"><h2>每日课表</h2><span class="spacer"></span><span class="small muted">课程进度落后时整行标红</span></div>' + tableHTML + '</div>' +
+    studyMapCard() +
     '<div class="card"><div class="section-title"><h2>按天打卡</h2><span class="spacer"></span>' +
       '<span class="small muted">勾选即同步到「课程」页的轮次</span></div>' +
       (rows.length ? dayCards(rows) +
@@ -5370,6 +5398,14 @@ document.addEventListener('click', function (e) {
     case 'ov-toggle': {
       const key = el.dataset.key;
       state.ui.overviewOpen[key] = !state.ui.overviewOpen[key];
+      save();
+      render();
+      break;
+    }
+    case 'ex-toggle': {
+      if (!state.ui.exOpen) state.ui.exOpen = {};
+      const key = el.dataset.key || 'bind';
+      state.ui.exOpen[key] = !state.ui.exOpen[key];
       save();
       render();
       break;
