@@ -1103,7 +1103,11 @@ function coerceState(raw) {
   if (raw.pdfProg && typeof raw.pdfProg === 'object') {
     Object.keys(raw.pdfProg).forEach(function (k) {
       const v = raw.pdfProg[k] || {};
-      s.pdfProg[k] = { pct: clamp(Math.round(Number(v.pct) || 0), 0, 100), ts: Number(v.ts) || 0 };
+      const item = { pct: clamp(Math.round(Number(v.pct) || 0), 0, 100), ts: Number(v.ts) || 0 };
+      ['subject', 'chapter', 'pdfId', 'from', 'to', 'status', 'statusLabel', 'basis', 'updatedAt'].forEach(function (f) {
+        if (v[f] !== undefined && v[f] !== null && v[f] !== '') item[f] = v[f];
+      });
+      s.pdfProg[k] = item;
     });
   }
   if (raw.plan && typeof raw.plan === 'object') {
@@ -3341,6 +3345,11 @@ function viewOverview() {
         '<div class="stat"><span class="k">今日习题</span><span class="v">' + exInfo.needToday + ' 页</span>' +
           '<span class="s">' + esc(exInfo.daySource) + '</span></div>' +
       '</div>' +
+      (exInfo.allRecs && exInfo.allRecs.length
+        ? '<div class="warnbox" style="margin-top:12px">' + exInfo.allRecs.map(function (r) {
+            return '<div style="margin:2px 0">' + exerciseReminderHtml(r) + '</div>';
+          }).join('') + '</div>'
+        : '') +
       (plan.exam && plan.behindToday > 0
         ? '<div class="warnbox" style="margin-top:12px">今日还差 <b>' + plan.behindToday + '</b> 项（学习或复习）。剩余任务 ' + plan.pendingTasks + ' 项 / ' + plan.daysLeft + ' 天' +
           (plan.singleSubjectDay ? '；今天内容集中在同一科目（单科日）' : '') + '。</div>'
@@ -4106,17 +4115,71 @@ function viewBank(kind) {
 
 
 /* ---------- 习题：按课程进度安排页数 ---------- */
+function exerciseReminderStatus(pct, doneTo, from, to) {
+  const p = Number(pct) || 0;
+  if (p >= 100 || (Number(to) >= Number(from) && Number(doneTo) >= Number(to))) return { code: 'done', label: '已完成' };
+  if (p <= 0) return { code: 'todo', label: '未开始' };
+  return { code: 'doing', label: '进行中' };
+}
+function exerciseReminderHtml(r, compact) {
+  const st = r.status || exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
+  const cls = st.code === 'done' ? 'green' : (st.code === 'doing' ? 'amber' : '');
+  const basis = r.basis && r.basis !== '章节匹配'
+    ? ' <span class="badge amber" title="目录里没找到同名章节，按章节顺序估算页码">目录未匹配·按章序估算</span>'
+    : '';
+  return '<span class="small">已完成课程 <b>' + esc(r.chapter) + '</b> → 对应习题 <b>第 ' + r.from + '–' + r.to + ' 页</b>' +
+    (compact ? '' : ' <span class="badge ' + cls + '">' + esc(st.label) + '</span>') +
+    (compact ? ' <span class="badge ' + cls + '">' + esc(st.label) + '</span>' : '') + basis + '</span>';
+}
+function syncExerciseReminders(list) {
+  if (!state.pdfProg) state.pdfProg = {};
+  const recs = list || pdfRecommendations();
+  const live = {};
+  let changed = false;
+  recs.forEach(function (r) {
+    const d = pdfDoneRange(r.from, r.to, r.pct, r.pageCount);
+    const st = exerciseReminderStatus(d.pct, d.doneTo, d.from, d.to);
+    const key = r.key;
+    live[key] = 1;
+    const prev = state.pdfProg[key] || {};
+    if (prev.status !== st.code || prev.statusLabel !== st.label || prev.from !== r.from || prev.to !== r.to ||
+        prev.subject !== r.subject || prev.chapter !== r.chapter || prev.pdfId !== r.pdfId || prev.basis !== r.basis) {
+      state.pdfProg[key] = Object.assign({}, prev, {
+        pct: prev.pct !== undefined ? prev.pct : r.pct, ts: prev.ts || Date.now(),
+        subject: r.subject, chapter: r.chapter, pdfId: r.pdfId, from: r.from, to: r.to,
+        status: st.code, statusLabel: st.label, basis: r.basis, updatedAt: Date.now()
+      });
+      changed = true;
+    }
+  });
+  Object.keys(state.pdfProg).forEach(function (k) {
+    if (live[k]) return;
+    const v = state.pdfProg[k] || {};
+    if (v.status !== undefined || v.statusLabel !== undefined) {
+      ['subject', 'chapter', 'pdfId', 'from', 'to', 'status', 'statusLabel', 'basis', 'updatedAt'].forEach(function (f) { delete v[f]; });
+      if (!Number(v.pct)) delete state.pdfProg[k];
+      changed = true;
+    }
+  });
+  if (changed) save(true);
+  return recs;
+}
 function exercisePlanInfo() {
   const today = todayStr();
   const exam = state.plan.examDate || '';
-  const recs = pdfRecommendations().map(function (r) {
+  const baseRecs = pdfRecommendations();
+  syncExerciseReminders(baseRecs);
+  const allRecs = baseRecs.map(function (r) {
     const d = pdfDoneRange(r.from, r.to, r.pct, r.pageCount);
+    const st = exerciseReminderStatus(d.pct, d.doneTo, d.from, d.to);
     return {
       key: r.key, pdfId: r.pdfId, name: r.name, subject: r.subject, chapter: r.chapter,
       from: d.from, to: d.to, pageCount: r.pageCount, total: d.total,
-      doneTo: d.doneTo, done: d.done, pct: d.pct, remaining: Math.max(0, d.to - d.doneTo), basis: r.basis
+      doneTo: d.doneTo, done: d.done, pct: d.pct, remaining: Math.max(0, d.to - d.doneTo), basis: r.basis,
+      noDir: r.noDir, directoryUnmatched: r.directoryUnmatched, status: st
     };
-  }).filter(function (r) { return r.remaining > 0; });
+  });
+  const recs = allRecs.filter(function (r) { return r.remaining > 0; });
   const totalRemain = recs.reduce(function (a, r) { return a + r.remaining; }, 0);
   let days = 7, daySource = '未设置考试日期，按默认 7 天均摊';
   if (exam) {
@@ -4135,7 +4198,7 @@ function exercisePlanInfo() {
   });
   return {
     today: today, exam: exam, days: days, daySource: daySource,
-    totalRemain: totalRemain, needToday: needToday, recs: recs, todayList: todayList,
+    totalRemain: totalRemain, needToday: needToday, recs: recs, allRecs: allRecs, todayList: todayList,
     pdfCount: (state.pdfs || []).length
   };
 }
@@ -4144,7 +4207,11 @@ function exerciseScheduleMap() {
   const map = {};
   if (!info.totalRemain) return map;
   const n = info.days;
-  const rem = info.recs.map(function (r) { return { subject: r.subject, chapter: r.chapter, pdfId: r.pdfId, name: r.name, next: r.doneTo + 1, to: r.to }; });
+  const rem = info.recs.map(function (r) {
+    const st = exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
+    return { key: r.key, subject: r.subject, chapter: r.chapter, pdfId: r.pdfId, name: r.name, next: r.doneTo + 1, to: r.to,
+      fullFrom: r.from, fullTo: r.to, status: st.code, statusLabel: st.label, basis: r.basis };
+  });
   let total = info.totalRemain;
   for (let i = 0; i < n && total > 0; i++) {
     const d = addDays(info.today, i);
@@ -4156,7 +4223,8 @@ function exerciseScheduleMap() {
       const r = rem[k];
       if (r.next > r.to) continue;
       const take = Math.min(quota, r.to - r.next + 1);
-      list.push({ subject: r.subject, chapter: r.chapter, pdfId: r.pdfId, name: r.name, from: r.next, to: r.next + take - 1 });
+      list.push({ key: r.key, subject: r.subject, chapter: r.chapter, pdfId: r.pdfId, name: r.name, from: r.next, to: r.next + take - 1,
+        fullFrom: r.fullFrom, fullTo: r.fullTo, status: r.status, statusLabel: r.statusLabel, basis: r.basis });
       r.next += take; quota -= take; total -= take;
     }
     if (list.length) map[d] = list;
@@ -4241,7 +4309,7 @@ function renderPaperList(kind, list) {
 function exercisePlanCard() {
   const info = exercisePlanInfo();
   const pdfs = state.pdfs || [];
-  const recs = info.recs;
+  const recs = info.allRecs || info.recs;
   let html = '<div class="card ex-plan-card"><div class="section-title"><h2>习题安排</h2>' +
     '<span class="badge green">今日 ' + info.needToday + ' 页</span>' +
     '<span class="spacer"></span><span class="small muted">按已学完章节匹配 · ' + esc(info.daySource) + '</span></div>';
@@ -4262,10 +4330,16 @@ function exercisePlanCard() {
         '<span class="small muted">剩余共 ' + info.totalRemain + ' 页，' + esc(info.daySource) + '</span></div>';
       html += '<div class="ex-rows">' + recs.map(function (r) {
         const startVal = r.pct > 0 ? r.doneTo : r.from;
+        const st = r.status || exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
+        const stCls = st.code === 'done' ? 'green' : (st.code === 'doing' ? 'amber' : '');
+        const basisTxt = r.basis === '章节匹配' ? '目录匹配' : (r.noDir ? '无目录·按章序估算' : '目录未匹配·按章序估算');
         return '<div class="rvline ex-row" data-ex-key="' + esc(r.key) + '">' +
           '<span class="badge violet">' + esc(r.subject) + '</span>' +
           '<span class="small">' + esc(r.chapter) + '</span>' +
           '<span class="chip">第 ' + r.from + '–' + r.to + ' 页</span>' +
+          '<span class="badge ' + stCls + '">' + esc(st.label) + '</span>' +
+          '<span class="small muted">' + esc(basisTxt) + '</span>' +
+          exerciseReminderHtml(r) +
           '<span class="small muted">已完成到第 <b>' + (r.pct > 0 ? r.doneTo : r.from - 1) + '</b> 页（剩 ' + r.remaining + ' 页）</span>' +
           '<span class="spacer"></span>' +
           '<label class="small muted">已学到第 <input type="number" data-ex-done="' + esc(r.key) + '" min="' + r.from + '" max="' + r.to + '" value="' + startVal + '" style="width:64px;padding:3px 6px"></label>' +
@@ -4472,6 +4546,7 @@ function toggleCourseDone(c) {
     c.doneAt = '';
     toast('已取消完成：' + c.name);
   }
+  syncExerciseReminders();
   settlePoints();          /* 完成动作发生时才结算，改计划不会补算历史 */
   save();
   return !!c.done;
@@ -4522,8 +4597,13 @@ function dayCards(rows) {
     }).join('') : '<p class="help" style="margin:6px 0">这一天没有安排任务。</p>';
     const exLine = (r.exPages && r.exPages.length)
       ? '<div class="day-ex">' + r.exPages.map(function (x) {
-          return '<span class="ex-tag"><span class="badge teal">习题</span> ' + esc(x.subject) + ' · ' + esc(x.chapter) +
-            ' <b>第 ' + x.from + '–' + x.to + ' 页</b></span>';
+          const st = x.status || 'todo';
+          const stCls = st === 'done' ? 'green' : (st === 'doing' ? 'amber' : '');
+          const eff = x.fullFrom || x.from, effTo = x.fullTo || x.to;
+          return '<span class="ex-tag"><span class="badge teal">习题</span> 已完成课程 <b>' + esc(x.chapter) + '</b> → 对应习题 <b>第 ' + eff + '–' + effTo +
+            ' 页</b> <span class="badge ' + stCls + '">' + esc(x.statusLabel || '未开始') + '</span>' +
+            ((x.from !== eff || x.to !== effTo) ? ' <span class="small muted">今日 ' + x.from + '–' + x.to + ' 页</span>' : '') +
+            (x.basis && x.basis !== '章节匹配' ? ' <span class="badge amber">目录未匹配·按章序估算</span>' : '') + '</span>';
         }).join('') + '</div>'
       : '';
     const finished = completedCoursesOn(r.date);
@@ -5278,8 +5358,8 @@ document.addEventListener('click', function (e) {
       }
       const total = rec.to - rec.from + 1;
       const pct = donePage <= 0 ? 0 : Math.round((Math.min(donePage, rec.to) - rec.from + 1) / total * 100);
-      if (pct >= 100) state.pdfProg[key] = { pct: 100, ts: Date.now() };
-      else setPdfProgress(key, pct);
+      setPdfProgress(key, pct);
+      syncExerciseReminders();
       save(true);
       render();
       toast('已保存：' + esc(rec.chapter) + ' 已学到第 ' + (donePage > 0 ? Math.min(donePage, rec.to) : rec.from - 1) + ' 页', 'ok');
@@ -5293,12 +5373,14 @@ document.addEventListener('click', function (e) {
       const key = el.dataset.key;
       const input = document.querySelector('[data-pdf-pct="' + key + '"]');
       const pct = setPdfProgress(key, input ? input.value : 0);
+      syncExerciseReminders();
       if (input) {
         input.value = pct;
         const row = input.closest('.rvline');
         const hint = row ? row.querySelector('[data-pdf-hint]') : null;
         if (hint) hint.textContent = pdfRangeText(input.dataset.from, input.dataset.to, pct, input.dataset.pc);
       }
+      render();
       toast('已记录完成比例 ' + pct + '%', 'ok');
       break;
     }
@@ -7787,8 +7869,47 @@ function importPdfQuestions() {
 }
 
 /* ---------- PDF 页码范围推荐 ---------- */
+function cnNumToArabic(str) {
+  const m = { '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+  let total = 0, cur = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (m[ch] !== undefined) cur = m[ch];
+    else if (ch === '十') { total += (cur || 1) * 10; cur = 0; }
+    else if (ch === '百') { total += (cur || 1) * 100; cur = 0; }
+    else return NaN;
+  }
+  return total + cur;
+}
 function normChapterKey(s) {
   return String(s || '').replace(/\s+/g, '').replace(/[（(][^）)]*[）)]/g, '').replace(/^第/, '第');
+}
+/* 更宽松的目录匹配用（不改变旧 key，保证已有 progress key 不失效） */
+function normChapterCmp(s) {
+  let t = String(s || '');
+  try { t = t.normalize('NFKC'); } catch (e) {}
+  t = t.toLowerCase().replace(/\s+/g, '').replace(/[（(][^）)]*[）)]/g, '');
+  t = t.replace(/第([零〇一二两三四五六七八九十百0-9]+)([章编部节])/g, function (_, num, unit) {
+    const n = /^[0-9]+$/.test(num) ? Number(num) : cnNumToArabic(num);
+    return isNaN(n) ? ('第' + num + unit) : ('第' + n + unit);
+  });
+  return t;
+}
+function chapterMatches(a, b) {
+  const ka = normChapterCmp(a), kb = normChapterCmp(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  const ma = ka.match(/^第(\d+)([章编部节])(.*)$/), mb = kb.match(/^第(\d+)([章编部节])(.*)$/);
+  const numa = ma ? ma[1] : '', numb = mb ? mb[1] : '';
+  const strip = function (x) { return x.replace(/[：:、·.。\-—_，,（）()【】\[\]\\/]/g, ''); };
+  const ca = ma ? strip(ma[3]) : strip(ka);
+  const cb = mb ? strip(mb[3]) : strip(kb);
+  if (ca && cb && ca === cb) return !numa || !numb || numa === numb;
+  if (numa && numb && numa === numb && (!ca || !cb)) return true;
+  return false;
+}
+function matchPdfChapters(chapters, courseChapter) {
+  return (chapters || []).filter(function (ch) { return chapterMatches(ch.chapter, courseChapter); });
 }
 function analyzePdfPages(pages, name) {
   const CN = '一二三四五六七八九十百零0-9';
@@ -7841,7 +7962,7 @@ function pdfRecommendations() {
     done.forEach(function (dc) {
       let basis = '章节匹配';
       let from = 0, to = 0;
-      const hit = (pdf.chapters || []).filter(function (ch) { return normChapterKey(ch.chapter) === dc.nk; });
+      const hit = matchPdfChapters(pdf.chapters, dc.chapter);
       /* 章节对不上，且 PDF 本身标注了别的科目 → 不硬凑 */
       if (!hit.length && pdf.subject && pdf.subject !== '未分类' && pdf.subject !== dc.subject) return;
       if (hit.length) {
@@ -7861,7 +7982,8 @@ function pdfRecommendations() {
       const prog = (state.pdfProg || {})[key] || {};
       out.push({
         key: key, pdfId: pdf.id, name: pdf.name, subject: dc.subject, chapter: dc.chapter,
-        from: from, to: to, pageCount: pdf.pageCount, basis: basis, manual: !!pdf.manual, ocr: !!pdf.ocr, pct: Number(prog.pct) || 0
+        from: from, to: to, pageCount: pdf.pageCount, basis: basis, manual: !!pdf.manual, ocr: !!pdf.ocr, pct: Number(prog.pct) || 0,
+        noDir: !(pdf.chapters && pdf.chapters.length), directoryUnmatched: !hit.length
       });
     });
   });
@@ -7870,7 +7992,9 @@ function pdfRecommendations() {
 function setPdfProgress(key, pct) {
   if (!state.pdfProg) state.pdfProg = {};
   const v = clamp(Math.round(Number(pct) || 0), 0, 100);
-  state.pdfProg[key] = { pct: v, ts: Date.now() };
+  const prev = state.pdfProg[key] || {};
+  state.pdfProg[key] = Object.assign({}, prev, { pct: v, ts: Date.now() });
+  syncExerciseReminders();
   save(true);
   return v;
 }
@@ -8154,6 +8278,7 @@ function openPlayer(courseId) {
           c.doneAt = todayStr();
           dailyGet(todayStr()).coursesDone += 1;
           toast('本节点完，已自动标记完成', 'ok');
+          syncExerciseReminders();
         }
         save(true);
       });
