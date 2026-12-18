@@ -769,7 +769,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
-const APP_BUILD = '2026-12-17-e';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
+const APP_BUILD = '2026-12-18-b';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -1161,8 +1161,14 @@ function coerceState(raw) {
     Object.keys(raw.exBindings).forEach(function (k) {
       const v = raw.exBindings[k] || {};
       const pdfId = String(v.pdfId || ''), ch = String(v.chapter || '');
-      if (!k || !pdfId || !ch || String(k).length > 240) return;
-      s.exBindings[k] = { pdfId: pdfId, chapter: ch, updatedAt: Number(v.updatedAt) || Date.now() };
+      const mf = Number(v.from), mt = Number(v.to);
+      const hasManual = v.manualPages && isFinite(mf) && isFinite(mt) && mf >= 1 && mt >= mf;
+      if (!k || !pdfId || String(k).length > 240) return;
+      if (hasManual) {
+        s.exBindings[k] = { pdfId: pdfId, from: Math.round(mf), to: Math.round(mt), manualPages: true, updatedAt: Number(v.updatedAt) || Date.now() };
+      } else if (ch) {
+        s.exBindings[k] = { pdfId: pdfId, chapter: ch, updatedAt: Number(v.updatedAt) || Date.now() };
+      }
     });
   }
   if (raw.pdfProg && typeof raw.pdfProg === 'object') {
@@ -3449,7 +3455,31 @@ function realScheduleMap() {
   }
   return map;
 }
-function studyMapCard() {
+function studyMapRoundCN(n) {
+  const names = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+  const v = Math.max(1, Math.min(10, Number(n) || 1));
+  return names[v] || String(v);
+}
+function studyMapFirstRoundDate(c) {
+  if ((Number(c.reviewed) || 0) < 1) return '';
+  const log = Array.isArray(c.reviewLog) ? c.reviewLog : [];
+  if (log.length && /^\d{4}-\d{2}-\d{2}$/.test(String(log[0]))) return String(log[0]);
+  return todayStr();
+}
+function studyMapMatchingReal(c) {
+  const subject = String(c.subject || '未分类');
+  const nk = normChapterKey(c.chapter || '');
+  const ns = normChapterKey(c.section || '');
+  return (state.questions.real || []).filter(function (q) {
+    if (String(q.subject || '未分类') !== subject) return false;
+    if (q.chapter && normChapterKey(q.chapter) !== nk) return false;
+    if (q.chapter && q.section && ns && normChapterKey(q.section) !== ns) return false;
+    const target = Math.max(1, Number(q.reviewTarget) || 1);
+    const done = Number(q.reviewDone) || 0;
+    return done < target;
+  });
+}
+function studyMapModel() {
   const today = todayStr();
   const rows = scheduleRows(planInfo());
   const byDate = {};
@@ -3462,7 +3492,7 @@ function studyMapCard() {
   let inclusiveExam = false;
   if (exam) {
     const dl = diffDays(today, exam);
-    if (dl <= 0) return '';
+    if (dl <= 0) return { today: today, exam: exam, days: [], rows: [], rangeNote: '', inclusiveExam: false, any: false };
     for (let i = 0; i <= dl; i++) days.push(addDays(today, i));
     inclusiveExam = true;
     rangeNote = '今天 → 考试日 ' + fmtDateCN(exam) + '（共 ' + days.length + ' 天）';
@@ -3470,12 +3500,7 @@ function studyMapCard() {
     for (let i = 0; i < 7; i++) days.push(addDays(today, i));
     rangeNote = '未设置考试日期 · 默认展示未来 7 天';
   }
-  const any = days.some(function (d) {
-    const r = byDate[d];
-    return (r && r.tasks && r.tasks.length) || (exMap[d] && exMap[d].length) || (reMap[d] && reMap[d].length);
-  });
-  if (!any) return '';
-  const body = days.map(function (d) {
+  const outRows = days.map(function (d) {
     const r = byDate[d];
     const isExamDay = inclusiveExam && d === exam;
     const isToday = d === today;
@@ -3483,29 +3508,135 @@ function studyMapCard() {
       const c = findCourse(t.id);
       return t.subject || (c && c.subject) || '未分类';
     });
-    const tasks = orderedTasks.map(function (t) {
+    const courseLines = [];
+    const courseTexts = [];
+    orderedTasks.forEach(function (t) {
       const c = findCourse(t.id);
       const sj = t.subject || (c && c.subject) || '未分类';
-      return '<span class="badge blue">' + esc(sj) + '</span> ' + esc(t.name || (c && c.name) || '') +
-        (t.kind === 'learn' ? ' · 听课' : ' · 第 ' + (t.round || 1) + ' 轮');
-    }).join('<br>') || (isExamDay ? '<span class="badge amber">考试日</span> <span class="muted">不安排新任务</span>' : '<span class="muted">—</span>');
-    const exs = (exMap[d] || []).map(function (x) {
-      return '《' + esc(x.name || '习题册') + '》 ' + esc((x.chapter || '') + (x.section ? ' · ' + x.section : '')) + ' 第 ' + x.from + '–' + x.to + ' 页';
+      const kind = t.kind === 'learn' ? '听课' : ('第 ' + (t.round || 1) + ' 轮');
+      const name = t.name || (c && c.name) || '';
+      courseLines.push('<span class="badge blue">' + esc(sj) + '</span> ' + esc(name) + ' · ' + esc(kind));
+      courseTexts.push(sj + ' ' + name + ' · ' + kind);
+    });
+    if (isExamDay && !courseLines.length) courseLines.push('<span class="badge amber">考试日</span> <span class="muted">不安排新任务</span>');
+    if (!courseLines.length) courseLines.push('<span class="muted">—</span>');
+    const remarkMap = {};
+    const addRemark = function (x) { if (x) remarkMap[x] = 1; };
+    orderedTasks.forEach(function (t) {
+      const c = findCourse(t.id);
+      if (!c) return;
+      const rev = Number(c.reviewed) || 0;
+      if (rev >= 1) addRemark((c.subject || t.subject || '未分类') + '第' + studyMapRoundCN(rev) + '轮');
+    });
+    state.courses.forEach(function (c) {
+      const rev = Number(c.reviewed) || 0;
+      if (rev < 1) return;
+      const log = Array.isArray(c.reviewLog) ? c.reviewLog : [];
+      for (let k = 0; k < log.length && k < rev; k++) {
+        if (String(log[k]) === d) addRemark((c.subject || '未分类') + '第' + studyMapRoundCN(k + 1) + '轮');
+      }
+      if (studyMapFirstRoundDate(c) === d) addRemark((c.subject || '未分类') + '第一轮');
+    });
+    const remarkList = Object.keys(remarkMap);
+    const remarkHtml = remarkList.length
+      ? remarkList.map(function (x) { return '<span class="badge">' + esc(x) + '</span>'; }).join(' ')
+      : '<span class="muted">—</span>';
+    const exList = exMap[d] || [];
+    const exHtml = exList.map(function (x) {
+      const bLabel = x.basis === '手动页码' ? ' <span class="badge green">手动页码</span>'
+        : (x.basis === '手动绑定' ? ' <span class="badge green">手动绑定</span>' : '');
+      return '《' + esc(x.name || '习题册') + '》 ' + esc((x.chapter || '') + (x.section ? ' · ' + x.section : '')) + ' 第 ' + x.from + '–' + x.to + ' 页' + bLabel;
     }).join('<br>') || '<span class="muted">—</span>';
-    const res = (reMap[d] || []).map(function (x) {
-      return '<span class="badge violet">' + esc(x.subject) + '</span> ' + esc(x.name || '') + ' 第 ' + x.round + ' 次';
-    }).join('<br>') || '<span class="muted">—</span>';
-    return '<tr' + (isToday ? ' class="today"' : '') + '><td>' + fmtDateCN(d) +
-      (isToday ? ' <span class="badge blue">今天</span>' : '') +
-      (isExamDay ? ' <span class="badge amber">考试日</span>' : '') + '</td>' +
-      '<td>' + tasks + '</td><td>' + exs + '</td><td>' + res + '</td></tr>';
+    const exTexts = exList.map(function (x) {
+      return '《' + (x.name || '习题册') + '》 ' + ((x.chapter || '') + (x.section ? ' · ' + x.section : '')).trim() + ' 第 ' + x.from + '–' + x.to + ' 页' +
+        (x.basis === '手动页码' ? '（手动页码）' : (x.basis === '手动绑定' ? '（手动绑定）' : ''));
+    });
+    const reLines = [], reTexts = [];
+    (reMap[d] || []).forEach(function (x) {
+      reLines.push('<span class="badge violet">' + esc(x.subject) + '</span> ' + esc(x.name || '') + ' 第 ' + x.round + ' 次');
+      reTexts.push((x.subject || '') + ' ' + (x.name || '') + ' 第 ' + x.round + ' 次');
+    });
+    const corrCourses = [], seenC = {};
+    state.courses.forEach(function (c) {
+      if ((Number(c.reviewed) || 0) < 1) return;
+      const hasTask = orderedTasks.some(function (t) { return t.id === c.id; });
+      if (studyMapFirstRoundDate(c) === d || hasTask) {
+        if (!seenC[c.id]) { seenC[c.id] = 1; corrCourses.push(c); }
+      }
+    });
+    const corrList = [], seenR = {};
+    corrCourses.forEach(function (c) {
+      studyMapMatchingReal(c).forEach(function (q) {
+        if (seenR[q.id]) return;
+        seenR[q.id] = 1; corrList.push(q);
+      });
+    });
+    let realHtml, realText;
+    if (corrCourses.length) {
+      if (corrList.length) {
+        const realNames = corrList.map(function (q) { return q.name || String(q.stem || '').slice(0, 24) || '真题'; });
+        reLines.push('<span class="badge teal">第一轮后对应真题</span> ' + realNames.map(esc).join('、'));
+        reTexts.push('第一轮后对应真题：' + realNames.join('、'));
+      } else {
+        reLines.push('<span class="small muted">第一轮已完成 · 暂无对应真题</span>');
+        reTexts.push('第一轮已完成 · 暂无对应真题');
+      }
+    }
+    realHtml = reLines.length ? reLines.join('<br>') : '<span class="muted">—</span>';
+    realText = reTexts.length ? reTexts.join('；') : '—';
+    return {
+      date: d, isExamDay: isExamDay, isToday: isToday,
+      courseHtml: courseLines.join('<br>'), courseText: courseTexts.join('；') || (isExamDay ? '考试日（不安排新任务）' : '—'),
+      remarkHtml: remarkHtml, remarkText: remarkList.join('、') || '—',
+      exHtml: exHtml, exText: exTexts.join('；') || '—',
+      realHtml: realHtml, realText: realText,
+      hasContent: orderedTasks.length > 0 || exList.length > 0 || (reMap[d] && reMap[d].length > 0) || remarkList.length > 0 || corrList.length > 0
+    };
+  });
+  return { today: today, exam: exam, days: days, rows: outRows, rangeNote: rangeNote, inclusiveExam: inclusiveExam, any: outRows.some(function (r) { return r.hasContent; }) };
+}
+function studyMapXmlEsc(v) {
+  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function buildStudyMapExcelXml(model) {
+  const rowXml = [];
+  const add = function (cells) {
+    rowXml.push('<Row>' + cells.map(function (c) { return '<Cell><Data ss:Type="String">' + studyMapXmlEsc(c) + '</Data></Cell>'; }).join('') + '</Row>');
+  };
+  add(['日期', '课程', '备注', '习题（PDF 页码）', '真题']);
+  model.rows.forEach(function (r) { add([r.date, r.courseText, r.remarkText, r.exText, r.realText]); });
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n' +
+    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
+    '<Worksheet ss:Name="学习安排对照"><Table>' + rowXml.join('') + '</Table></Worksheet></Workbook>';
+}
+function exportStudyMapExcel() {
+  const exam = state.plan.examDate || '';
+  if (!exam) { toast('请先在「计划」页设置考试日期，再导出到考试日的学习安排', 'warn'); return false; }
+  if (diffDays(todayStr(), exam) <= 0) { toast('考试日期已到或已过，无法导出计划', 'warn'); return false; }
+  const model = studyMapModel();
+  if (!model.rows.length || !model.any) { toast('学习安排对照为空，暂无可导出的内容', 'warn'); return false; }
+  const xml = buildStudyMapExcelXml(model);
+  const ok = downloadFile('学习安排对照-' + exam + '.xls', xml, 'application/vnd.ms-excel;charset=utf-8');
+  toast(ok ? ('已导出 Excel：共 ' + model.rows.length + ' 天（至 ' + exam + '）') : '导出失败，请检查浏览器下载权限', ok ? 'ok' : 'warn');
+  return !!ok;
+}
+function studyMapCard() {
+  const model = studyMapModel();
+  if (!model.rows.length || !model.any) return '';
+  const body = model.rows.map(function (r) {
+    return '<tr' + (r.isToday ? ' class="today"' : '') + '><td>' + fmtDateCN(r.date) +
+      (r.isToday ? ' <span class="badge blue">今天</span>' : '') +
+      (r.isExamDay ? ' <span class="badge amber">考试日</span>' : '') + '</td>' +
+      '<td>' + r.courseHtml + '</td><td>' + r.remarkHtml + '</td><td>' + r.exHtml + '</td><td>' + r.realHtml + '</td></tr>';
   }).join('');
   return '<div class="card study-map-card"><div class="section-title"><h2>学习安排对照</h2><span class="spacer"></span>' +
-      '<span class="small muted">' + esc(rangeNote) + ' · 时间 → 课程 / 习题 / 真题</span></div>' +
-    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>日期</th><th>课程</th><th>习题（PDF 页码）</th><th>真题</th></tr></thead><tbody>' +
+      '<span class="small muted">' + esc(model.rangeNote) + ' · 时间 → 课程 / 习题 / 真题</span>' +
+      '<button type="button" class="btn sm ghost" data-act="study-map-export">导出 Excel</button></div>' +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>日期</th><th>课程</th><th>备注</th><th>习题（PDF 页码）</th><th>真题</th></tr></thead><tbody>' +
       body + '</tbody></table></div>' +
-    '<p class="help" style="margin-top:8px">章节学习轮次可在「课程」页每章右侧设置（留空沿用科目/默认轮次）；习题优先级：手动指定 → 目录匹配 → 按章序估算；真题按已确认计划的待复习次数均摊。</p></div>';
+    '<p class="help" style="margin-top:8px">备注栏显示完成的学习轮次（如「刑法第一轮」）；某门课程第一轮完成后会加入对应的待复习真题；章节学习轮次可在「课程」页每章右侧设置（留空沿用科目/默认轮次）；习题优先级：手动页码/手动指定 → 目录匹配 → 按章序估算。</p></div>';
 }
+
 function viewOverview() {
   const st = overallStats();
   const plan = planInfo();
@@ -4496,9 +4627,9 @@ function exerciseReminderStatus(pct, doneTo, from, to) {
 function exerciseReminderHtml(r, compact) {
   const st = r.status || exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
   const cls = st.code === 'done' ? 'green' : (st.code === 'doing' ? 'amber' : '');
-  const basisText = r.basis === '手动绑定' ? '手动绑定' : (r.noDir ? '无目录·按章序估算' : (r.basis && r.basis !== '章节匹配' ? '目录未匹配·按章序估算' : ''));
+  const basisText = r.basis === '手动页码' ? '手动页码' : (r.basis === '手动绑定' ? '手动绑定' : (r.noDir ? '无目录·按章序估算' : (r.basis && r.basis !== '章节匹配' ? '目录未匹配·按章序估算' : '')));
   const basis = basisText
-    ? ' <span class="badge ' + (r.basis === '手动绑定' ? 'green' : 'amber') + '" title="' + esc(basisText) + '">' + esc(basisText) + '</span>'
+    ? ' <span class="badge ' + ((r.basis === '手动页码' || r.basis === '手动绑定') ? 'green' : 'amber') + '" title="' + esc(basisText) + '">' + esc(basisText) + '</span>'
     : '';
   const pdfName = r.name || '习题册';
   const courseLabel = r.chapter + (r.section ? ' · ' + r.section : '');
@@ -4707,7 +4838,7 @@ function exercisePlanCard() {
         const startVal = r.pct > 0 ? r.doneTo : r.from;
         const st = r.status || exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
         const stCls = st.code === 'done' ? 'green' : (st.code === 'doing' ? 'amber' : '');
-        const basisTxt = r.basis === '手动绑定' ? '手动绑定' : (r.basis === '章节匹配' ? '目录匹配' : (r.noDir ? '无目录·按章序估算' : '目录未匹配·按章序估算'));
+        const basisTxt = r.basis === '手动页码' ? '手动页码' : (r.basis === '手动绑定' ? '手动绑定' : (r.basis === '章节匹配' ? '目录匹配' : (r.noDir ? '无目录·按章序估算' : '目录未匹配·按章序估算')));
         return '<div class="rvline ex-row" data-ex-key="' + esc(r.key) + '">' +
           '<span class="badge violet">' + esc(r.subject) + '</span>' +
           '<span class="small">' + esc(r.chapter + (r.section ? ' · ' + r.section : '')) + '</span>' +
@@ -4756,6 +4887,9 @@ function exRowUsesLegacy(ch) {
 }
 function exBindOptions(pdfs, cur) {
   let opts = '<option value="">自动匹配（默认）</option>';
+  if (cur && cur.manualPages && !cur.chapter) {
+    opts += '<option value="__manual__" selected disabled>手动页码（第 ' + esc(cur.from) + '–' + esc(cur.to) + ' 页）</option>';
+  }
   pdfs.forEach(function (p) {
     (p.chapters || []).forEach(function (pc) {
       const val = p.id + '::' + pc.chapter;
@@ -4790,13 +4924,37 @@ function exerciseBindingCard() {
     const hasSec = !!(state.exBindings && state.exBindings[ch.key]);
     const legacyBind = state.exBindings && state.exBindings[ch.legacyKey];
     const cur = hasSec ? state.exBindings[ch.key] : legacyBind;
+    const manualCur = cur && cur.manualPages ? cur : null;
     const usingLegacy = exRowUsesLegacy(ch);
+    let pagePdfs = (pdfsFor && pdfsFor.length ? pdfsFor : []).slice();
+    if (cur && cur.pdfId && !pagePdfs.some(function (p) { return p.id === cur.pdfId; })) {
+      const extra = (state.pdfs || []).filter(function (p) { return p.id === cur.pdfId; })[0];
+      if (extra) pagePdfs.push(extra);
+    }
+    if (!pagePdfs.length) pagePdfs = (state.pdfs || []).slice();
+    const pagePdfId = manualCur ? manualCur.pdfId : ((pagePdfs[0] && pagePdfs[0].id) || '');
+    const manualHtml = '<details class="ex-manual-pages" style="flex:1 0 100%">' +
+      '<summary class="small muted">手动输入页码（自动匹配不到时用）' + (manualCur ? '：第 ' + manualCur.from + '–' + manualCur.to + ' 页' : '') + '</summary>' +
+      '<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:4px">' +
+        '<label class="small muted">PDF<select data-ex-page-pdf="' + esc(ch.key) + '" style="max-width:200px">' +
+          pagePdfs.map(function (p) {
+            return '<option value="' + esc(p.id) + '"' + (p.id === pagePdfId ? ' selected' : '') + '>' + esc(p.name || 'PDF') + '</option>';
+          }).join('') +
+        '</select></label>' +
+        '<label class="small muted">起页<input type="number" min="1" data-ex-page-from="' + esc(ch.key) + '" value="' + (manualCur ? manualCur.from : '') + '" placeholder="例如 3" style="width:70px"></label>' +
+        '<span class="small muted">–</span>' +
+        '<label class="small muted">止页<input type="number" min="1" data-ex-page-to="' + esc(ch.key) + '" value="' + (manualCur ? manualCur.to : '') + '" placeholder="例如 15" style="width:70px"></label>' +
+        '<button class="btn sm primary" type="button" data-act="ex-page-save" data-key="' + esc(ch.key) + '">保存页码</button>' +
+        (manualCur ? '<button class="btn sm ghost" type="button" data-act="ex-page-clear" data-key="' + esc(ch.key) + '">取消手动页码</button>' : '') +
+      '</div></details>';
     return '<div class="rvline" style="gap:8px;flex-wrap:wrap;align-items:center">' +
       '<span class="badge violet">' + esc(ch.subject) + '</span>' +
       '<span class="small">' + esc(ch.chapter) + (ch.section ? ' · ' + esc(ch.section) : '') + '</span>' +
       (usingLegacy ? '<span class="badge amber" title="旧版本按章绑定的数据仍会生效，可改为更细的按节绑定">沿用旧章级绑定</span><span class="small muted">可改为更细的按节绑定</span>' : '') +
+      (manualCur ? '<span class="badge green">手动页码 · 第 ' + manualCur.from + '–' + manualCur.to + ' 页</span>' : '') +
       '<span class="spacer"></span>' +
       '<label class="small muted">手动指定对应节<select data-ex-bind="' + esc(ch.key) + '" style="max-width:360px">' + exBindOptions(pdfsFor, cur) + '</select></label>' +
+      manualHtml +
     '</div>';
   };
   const groupsHtml = groups.map(function (g) {
@@ -4905,6 +5063,38 @@ function setExBindingBatch(groupKey, val) {
   save(true);
   render();
   toast('已把这一章的 ' + keys.length + ' 个节绑定到所选目录章节', 'ok');
+}
+function setExBindingPages(courseKey, clear) {
+  if (!state.exBindings) state.exBindings = {};
+  if (clear) {
+    delete state.exBindings[courseKey];
+    syncExerciseReminders();
+    save(true);
+    render();
+    toast('已取消手动页码，恢复自动匹配', 'ok');
+    return;
+  }
+  const findEl = function (attr) {
+    const list = document.querySelectorAll('[' + attr + ']');
+    for (let i = 0; i < list.length; i++) if (list[i].getAttribute(attr) === courseKey) return list[i];
+    return null;
+  };
+  const pdfEl = findEl('data-ex-page-pdf'), fromEl = findEl('data-ex-page-from'), toEl = findEl('data-ex-page-to');
+  const pdfId = pdfEl ? pdfEl.value : '';
+  const rawFrom = Number(fromEl && fromEl.value), rawTo = Number(toEl && toEl.value);
+  if (!pdfId) { toast('请先选择习题 PDF', 'warn'); return; }
+  if (!isFinite(rawFrom) || !isFinite(rawTo) || !Number.isInteger(rawFrom) || !Number.isInteger(rawTo) || rawFrom < 1 || rawTo < rawFrom) {
+    toast('起止页码需为正整数，且止页不能小于起页', 'warn'); return;
+  }
+  const from = rawFrom, to = rawTo;
+  const pdf = (state.pdfs || []).filter(function (p) { return p.id === pdfId; })[0];
+  if (!pdf) { toast('所选 PDF 不存在，请刷新页面后重试', 'warn'); return; }
+  if (Number(pdf.pageCount) > 0 && to > Number(pdf.pageCount)) { toast('止页不能超过 PDF 总页数（' + pdf.pageCount + ' 页）', 'warn'); return; }
+  state.exBindings[courseKey] = { pdfId: pdfId, from: from, to: to, manualPages: true, updatedAt: Date.now() };
+  syncExerciseReminders();
+  save(true);
+  render();
+  toast('已为这一节手动设定页码：第 ' + from + '–' + to + ' 页', 'ok');
 }
 
 /* ---------- 成绩录入与成绩曲线 ---------- */
@@ -5153,7 +5343,7 @@ function dayCards(rows) {
           const st = x.status || 'todo';
           const stCls = st === 'done' ? 'green' : (st === 'doing' ? 'amber' : '');
           const eff = x.fullFrom || x.from, effTo = x.fullTo || x.to;
-          const bTxt = x.noDir ? '无目录·按章序估算' : (x.basis && x.basis !== '章节匹配' ? '目录未匹配·按章序估算' : '');
+          const bTxt = x.basis === '手动页码' ? '手动页码' : (x.noDir ? '无目录·按章序估算' : (x.basis && x.basis !== '章节匹配' ? '目录未匹配·按章序估算' : ''));
           return '<span class="ex-tag"><span class="badge teal">习题</span> 已完成课程 <b>' + esc(x.chapter + (x.section ? ' · ' + x.section : '')) + '</b> → 对应习题《<b>' + esc(x.name || '习题册') + '</b>》<b>第 ' + eff + '–' + effTo +
             ' 页</b> <span class="badge ' + stCls + '">' + esc(x.statusLabel || '未开始') + '</span>' +
             ((x.from !== eff || x.to !== effTo) ? ' <span class="small muted">今日 ' + x.from + '–' + x.to + ' 页</span>' : '') +
@@ -5565,6 +5755,15 @@ document.addEventListener('click', function (e) {
       render();
       break;
     }
+    case 'ex-page-save':
+      setExBindingPages(el.dataset.key, false);
+      break;
+    case 'ex-page-clear':
+      setExBindingPages(el.dataset.key, true);
+      break;
+    case 'study-map-export':
+      exportStudyMapExcel();
+      break;
     case 'ex-legacy-toggle': {
       if (!state.ui) state.ui = {};
       if (!state.ui.exOpen) state.ui.exOpen = {};
@@ -8689,26 +8888,34 @@ function pdfRecommendations() {
       if (bind && bind.pdfId && bind.pdfId !== pdf.id) return;
       let hit = [];
       let bound = false;
+      let manualPages = false;
       if (bind && bind.pdfId === pdf.id) {
-        const bch = (pdf.chapters || []).filter(function (ch) { return String(ch.chapter || '') === String(bind.chapter || ''); })[0];
-        if (bch) { hit = [bch]; bound = true; basis = '手动绑定'; }
+        const mf = Number(bind.from), mt = Number(bind.to);
+        if (bind.from !== undefined && bind.to !== undefined && isFinite(mf) && isFinite(mt) && mf >= 1 && mt >= mf) {
+          from = Math.round(mf); to = Math.round(mt); bound = true; manualPages = true; basis = '手动页码';
+        } else {
+          const bch = (pdf.chapters || []).filter(function (ch) { return String(ch.chapter || '') === String(bind.chapter || ''); })[0];
+          if (bch) { hit = [bch]; bound = true; basis = '手动绑定'; }
+        }
       }
       if (!bound) {
         hit = matchPdfChapters(pdf.chapters, dc.chapter);
         /* 章节对不上，且 PDF 本身标注了别的科目 → 不硬凑 */
         if (!hit.length && pdf.subject && pdf.subject !== '未分类' && pdf.subject !== dc.subject) return;
       }
-      if (hit.length) {
-        from = hit[0].from;
-        to = hit[hit.length - 1].to;
-      } else {
-        basis = '页数比例';
-        const list = bySubject[dc.subject] || [];
-        let idx = list.findIndex(function (x) { return x.nk === dc.nk; });
-        if (idx < 0) idx = 0;
-        const total = Math.max(1, list.length);
-        from = Math.floor(idx / total * pdf.pageCount) + 1;
-        to = Math.max(from, Math.floor((idx + 1) / total * pdf.pageCount));
+      if (!manualPages) {
+        if (hit.length) {
+          from = hit[0].from;
+          to = hit[hit.length - 1].to;
+        } else {
+          basis = '页数比例';
+          const list = bySubject[dc.subject] || [];
+          let idx = list.findIndex(function (x) { return x.nk === dc.nk; });
+          if (idx < 0) idx = 0;
+          const total = Math.max(1, list.length);
+          from = Math.floor(idx / total * pdf.pageCount) + 1;
+          to = Math.max(from, Math.floor((idx + 1) / total * pdf.pageCount));
+        }
       }
       if (!from) return;
       const legacyProgKey = pdf.id + '|' + dc.subject + '|' + dc.nk;
@@ -8717,7 +8924,7 @@ function pdfRecommendations() {
       out.push({
         key: key, pdfId: pdf.id, name: pdf.name, subject: dc.subject, chapter: dc.chapter, section: dc.section,
         from: from, to: to, pageCount: pdf.pageCount, basis: basis, manual: !!pdf.manual, ocr: !!pdf.ocr, pct: Number(prog.pct) || 0,
-        noDir: !(pdf.chapters && pdf.chapters.length), directoryUnmatched: !bound && !hit.length, manualBound: bound
+        noDir: !(pdf.chapters && pdf.chapters.length), directoryUnmatched: !bound && !hit.length, manualBound: bound, manualPages: manualPages
       });
     });
   });
