@@ -769,7 +769,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
-const APP_BUILD = '2026-12-18-c';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
+const APP_BUILD = '2026-12-18-d';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -918,6 +918,89 @@ function exSectionKeyOf(c) {
 function exLegacyChapterKey(c) {
   return String((c && c.subject) || '未分类') + '|' + normChapterKey((c && c.chapter) || '');
 }
+function exGroupOfBinding(key) {
+  const b = state.exBindings && state.exBindings[key];
+  if (!b || !b.groupId || !state.exBindGroups) return null;
+  const g = state.exBindGroups[b.groupId];
+  if (!g || !g.pdfId) return null;
+  const mf = Number(g.from), mt = Number(g.to);
+  if (!isFinite(mf) || !isFinite(mt) || mf < 1 || mt < mf) return null;
+  return g;
+}
+function exEffectiveBinding(key) {
+  const b = state.exBindings && state.exBindings[key];
+  if (!b) return null;
+  const g = b.groupId ? exGroupOfBinding(key) : null;
+  if (g) return Object.assign({}, b, { pdfId: g.pdfId, from: Number(g.from), to: Number(g.to), manualPages: true, chapter: undefined, groupId: g.id, shareProgress: !!g.shareProgress });
+  return b;
+}
+function exGroupMemberKeys(groupId) {
+  const out = [];
+  if (!groupId) return out;
+  Object.keys(state.exBindings || {}).forEach(function (k) {
+    const b = state.exBindings[k];
+    if (b && b.groupId === groupId) out.push(k);
+  });
+  return out;
+}
+function exGroupCleanup() {
+  if (!state.exBindGroups) state.exBindGroups = {};
+  Object.keys(state.exBindGroups).forEach(function (gid) {
+    const members = exGroupMemberKeys(gid);
+    if (members.length <= 1) {
+      if (members.length === 1) {
+        const b = state.exBindings[members[0]];
+        if (b) { delete b.groupId; b.updatedAt = Date.now(); }
+      }
+      delete state.exBindGroups[gid];
+    }
+  });
+}
+function exProgressKeyForMember(pdfId, memberKey) { return String(pdfId || '') + '|' + String(memberKey || ''); }
+function exGroupProgressKeys(groupId, pdfId) {
+  return exGroupMemberKeys(groupId).map(function (k) { return exProgressKeyForMember(pdfId, k); });
+}
+function exGroupShareApply(groupId, pdfId, pct) {
+  const keys = exGroupProgressKeys(groupId, pdfId);
+  const ts = Date.now();
+  keys.forEach(function (key) {
+    const prev = (state.pdfProg || {})[key] || {};
+    if (state.pdfProg) state.pdfProg[key] = Object.assign({}, prev, { pct: pct, ts: ts });
+  });
+}
+function setExGroupShare(groupId, on) {
+  const g = state.exBindGroups && state.exBindGroups[groupId];
+  if (!g) return;
+  g.shareProgress = !!on;
+  g.updatedAt = Date.now();
+  if (on) {
+    let maxPct = 0;
+    exGroupProgressKeys(groupId, g.pdfId).forEach(function (k) {
+      const p = state.pdfProg && state.pdfProg[k];
+      if (p && Number(p.pct) > maxPct) maxPct = Number(p.pct) || 0;
+    });
+    exGroupShareApply(groupId, g.pdfId, maxPct);
+  }
+  syncExerciseReminders();
+  save(true);
+  render(true);
+  toast(g.shareProgress ? '已开启共享学习进度：同组课程节进度/提醒同步' : '已关闭共享学习进度：各节进度独立', 'ok');
+}
+function splitExBindingGroup(courseKey) {
+  const b = state.exBindings && state.exBindings[courseKey];
+  if (!b || !b.groupId) return;
+  const g = exGroupOfBinding(courseKey);
+  if (g) {
+    b.pdfId = g.pdfId; b.from = Number(g.from); b.to = Number(g.to); b.manualPages = true;
+    b.updatedAt = Date.now();
+  }
+  delete b.groupId;
+  exGroupCleanup();
+  syncExerciseReminders();
+  save(true);
+  render(true);
+  toast('已把这个课程节从共享组拆出，可单独设置页码', 'ok');
+}
 /* 课程列表展示：同一科目归拢（保持每组内原始顺序），不改变排课数据 */
 function groupDisplayTasksBySubject(tasks, subjectOf) {
   if (!Array.isArray(tasks) || !tasks.length) return [];
@@ -1036,6 +1119,7 @@ function defaultState() {
     realPdfs: [],
     pdfProg: {},
     exBindings: {},
+    exBindGroups: {},
     restDays: {},
     realPlan: { ids: [], confirmedAt: 0 },
     plan: { examDate: '', sectionMinutes: 25, reviewRounds: 3, subjectRounds: {}, chapterRounds: {}, fallbackMinutes: 45, crossSubject: false, lock: null },
@@ -1157,6 +1241,20 @@ function coerceState(raw) {
       };
     });
   }
+  if (raw.exBindGroups && typeof raw.exBindGroups === 'object') {
+    Object.keys(raw.exBindGroups).forEach(function (k) {
+      const v = raw.exBindGroups[k] || {};
+      const pdfId = String(v.pdfId || '');
+      const mf = Number(v.from), mt = Number(v.to);
+      if (!k || !pdfId || String(k).length > 240) return;
+      if (!isFinite(mf) || !isFinite(mt) || mf < 1 || mt < mf) return;
+      s.exBindGroups[k] = {
+        id: String(v.id || k), pdfId: pdfId, from: Math.round(mf), to: Math.round(mt), manualPages: true,
+        shareProgress: v.shareProgress !== undefined ? !!v.shareProgress : true,
+        updatedAt: Number(v.updatedAt) || Date.now()
+      };
+    });
+  }
   if (raw.exBindings && typeof raw.exBindings === 'object') {
     Object.keys(raw.exBindings).forEach(function (k) {
       const v = raw.exBindings[k] || {};
@@ -1165,7 +1263,9 @@ function coerceState(raw) {
       const hasManual = v.manualPages && isFinite(mf) && isFinite(mt) && mf >= 1 && mt >= mf;
       if (!k || !pdfId || String(k).length > 240) return;
       if (hasManual) {
-        s.exBindings[k] = { pdfId: pdfId, from: Math.round(mf), to: Math.round(mt), manualPages: true, updatedAt: Number(v.updatedAt) || Date.now() };
+        const rec = { pdfId: pdfId, from: Math.round(mf), to: Math.round(mt), manualPages: true, updatedAt: Number(v.updatedAt) || Date.now() };
+        if (v.groupId) rec.groupId = String(v.groupId);
+        s.exBindings[k] = rec;
       } else if (ch) {
         s.exBindings[k] = { pdfId: pdfId, chapter: ch, updatedAt: Number(v.updatedAt) || Date.now() };
       }
@@ -1743,6 +1843,7 @@ function collectRecords() {
   (state.pdfs || []).forEach(function (p) { put('pdf', p.id, pdfData(p)); });
   (state.realPdfs || []).forEach(function (p) { put('realpdf', p.id, pdfData(p)); });
   Object.keys(state.exBindings || {}).forEach(function (k) { put('exbind', k, state.exBindings[k]); });
+  Object.keys(state.exBindGroups || {}).forEach(function (k) { put('exgroup', k, state.exBindGroups[k]); });
   (state.scores || []).forEach(function (s) { put('score', s.id, scoreData(s)); });
   Object.keys(state.pdfProg || {}).forEach(function (k) { put('pdfprog', k, state.pdfProg[k]); });
   put('plan', 'plan', planData(state.plan));
@@ -1863,6 +1964,11 @@ function applyRemote(records, m) {
       state.exBindings[r.id] = r.data || null;
       changed++;
     }
+    else if (r.kind === 'exgroup') {
+      state.exBindGroups = state.exBindGroups || {};
+      state.exBindGroups[r.id] = r.data || null;
+      changed++;
+    }
     else if (r.kind === 'score') {
       state.scores = state.scores || [];
       const idx = state.scores.findIndex(function (x) { return x.id === r.id; });
@@ -1926,6 +2032,11 @@ function collectOne(key) {
     if (!d) return null;
     return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
   }
+  if (kind === 'exgroup') {
+    const d = (state.exBindGroups || {})[id];
+    if (!d) return null;
+    return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
+  }
   if (kind === 'score') {
     const s = (state.scores || []).find(function (x) { return x.id === id; });
     if (!s) return null;
@@ -1944,6 +2055,7 @@ function removeLocal(kind, id) {
   else if (kind === 'pdf') state.pdfs = (state.pdfs || []).filter(function (p) { return p.id !== id; });
   else if (kind === 'realpdf') state.realPdfs = (state.realPdfs || []).filter(function (p) { return p.id !== id; });
   else if (kind === 'exbind') delete (state.exBindings || {})[id];
+  else if (kind === 'exgroup') delete (state.exBindGroups || {})[id];
   else if (kind === 'pdfprog') delete (state.pdfProg || {})[id];
   else if (kind === 'score') state.scores = (state.scores || []).filter(function (s) { return s.id !== id; });
 }
@@ -3545,11 +3657,13 @@ function studyMapModel() {
     const exHtml = exList.map(function (x) {
       const bLabel = x.basis === '手动页码' ? ' <span class="badge green">手动页码</span>'
         : (x.basis === '手动绑定' ? ' <span class="badge green">手动绑定</span>' : '');
-      return '《' + esc(x.name || '习题册') + '》 ' + esc((x.chapter || '') + (x.section ? ' · ' + x.section : '')) + ' 第 ' + x.from + '–' + x.to + ' 页' + bLabel;
+      const shareLabel = x.shared ? ' <span class="badge teal" title="共享页码组：多个课程节共用此段页码">共享 ' + (x.sharedCount || 0) + ' 节</span>' : '';
+      return '《' + esc(x.name || '习题册') + '》 ' + esc((x.chapter || '') + (x.section ? ' · ' + x.section : '')) + ' 第 ' + x.from + '–' + x.to + ' 页' + bLabel + shareLabel;
     }).join('<br>') || '<span class="muted">—</span>';
     const exTexts = exList.map(function (x) {
       return '《' + (x.name || '习题册') + '》 ' + ((x.chapter || '') + (x.section ? ' · ' + x.section : '')).trim() + ' 第 ' + x.from + '–' + x.to + ' 页' +
-        (x.basis === '手动页码' ? '（手动页码）' : (x.basis === '手动绑定' ? '（手动绑定）' : ''));
+        (x.basis === '手动页码' ? '（手动页码）' : (x.basis === '手动绑定' ? '（手动绑定）' : '')) +
+        (x.shared ? '（共享 ' + (x.sharedCount || 0) + ' 节）' : '');
     });
     const reLines = [], reTexts = [];
     (reMap[d] || []).forEach(function (x) {
@@ -4633,12 +4747,13 @@ function exerciseReminderHtml(r, compact) {
     : '';
   const pdfName = r.name || '习题册';
   const courseLabel = r.chapter + (r.section ? ' · ' + r.section : '');
-  return '<span class="small">已完成课程 <b>' + esc(courseLabel) + '</b> → 对应习题《<b>' + esc(pdfName) + '</b>》<b>第 ' + r.from + '–' + r.to + ' 页</b>' +
+  const sharedLabel = r.shared ? ' <span class="badge teal">共享 ' + (r.sharedCount || (r.memberKeys && r.memberKeys.length) || 0) + ' 节</span>' : '';
+  return '<span class="small">已完成课程 <b>' + esc(courseLabel) + '</b> → 对应习题《<b>' + esc(pdfName) + '</b>》<b>第 ' + r.from + '–' + r.to + ' 页</b>' + sharedLabel +
     '<span class="badge ' + cls + '">' + esc(st.label) + '</span>' + basis + '</span>';
 }
 function syncExerciseReminders(list) {
   if (!state.pdfProg) state.pdfProg = {};
-  const recs = list || pdfRecommendations();
+  const recs = dedupeExerciseRecs(list || pdfRecommendations());
   const live = {};
   let changed = false;
   recs.forEach(function (r) {
@@ -4672,7 +4787,7 @@ function syncExerciseReminders(list) {
 function exercisePlanInfo() {
   const today = todayStr();
   const exam = state.plan.examDate || '';
-  const baseRecs = pdfRecommendations();
+  const baseRecs = dedupeExerciseRecs(pdfRecommendations());
   syncExerciseReminders(baseRecs);
   const allRecs = baseRecs.map(function (r) {
     const d = pdfDoneRange(r.from, r.to, r.pct, r.pageCount);
@@ -4681,7 +4796,9 @@ function exercisePlanInfo() {
       key: r.key, pdfId: r.pdfId, name: r.name, subject: r.subject, chapter: r.chapter, section: r.section || '',
       from: d.from, to: d.to, pageCount: r.pageCount, total: d.total,
       doneTo: d.doneTo, done: d.done, pct: d.pct, remaining: Math.max(0, d.to - d.doneTo), basis: r.basis,
-      noDir: r.noDir, directoryUnmatched: r.directoryUnmatched, status: st
+      noDir: r.noDir, directoryUnmatched: r.directoryUnmatched, status: st,
+      groupId: r.groupId || '', shared: !!r.shared, sharedCount: r.sharedCount || 0,
+      shareProgress: !!r.shareProgress, memberKeys: r.memberKeys || []
     };
   });
   const recs = allRecs.filter(function (r) { return r.remaining > 0; });
@@ -4698,7 +4815,8 @@ function exercisePlanInfo() {
   recs.forEach(function (r) {
     if (left <= 0) return;
     const take = Math.min(left, r.remaining);
-    todayList.push({ key: r.key, pdfId: r.pdfId, subject: r.subject, chapter: r.chapter, section: r.section || '', name: r.name, from: r.doneTo + 1, to: r.doneTo + take });
+    todayList.push({ key: r.key, pdfId: r.pdfId, subject: r.subject, chapter: r.chapter, section: r.section || '', name: r.name, from: r.doneTo + 1, to: r.doneTo + take,
+      groupId: r.groupId || '', shared: !!r.shared, sharedCount: r.sharedCount || 0, shareProgress: !!r.shareProgress });
     left -= take;
   });
   return {
@@ -4715,7 +4833,8 @@ function exerciseScheduleMap() {
   const rem = info.recs.map(function (r) {
     const st = exerciseReminderStatus(r.pct, r.doneTo, r.from, r.to);
     return { key: r.key, subject: r.subject, chapter: r.chapter, section: r.section || '', pdfId: r.pdfId, name: r.name, next: r.doneTo + 1, to: r.to,
-      fullFrom: r.from, fullTo: r.to, status: st.code, statusLabel: st.label, basis: r.basis, noDir: !!r.noDir, directoryUnmatched: !!r.directoryUnmatched };
+      fullFrom: r.from, fullTo: r.to, status: st.code, statusLabel: st.label, basis: r.basis, noDir: !!r.noDir, directoryUnmatched: !!r.directoryUnmatched,
+      groupId: r.groupId || '', shared: !!r.shared, sharedCount: r.sharedCount || 0, shareProgress: !!r.shareProgress };
   });
   let total = info.totalRemain;
   for (let i = 0; i < n && total > 0; i++) {
@@ -4729,7 +4848,8 @@ function exerciseScheduleMap() {
       if (r.next > r.to) continue;
       const take = Math.min(quota, r.to - r.next + 1);
       list.push({ key: r.key, subject: r.subject, chapter: r.chapter, section: r.section || '', pdfId: r.pdfId, name: r.name, from: r.next, to: r.next + take - 1,
-        fullFrom: r.fullFrom, fullTo: r.fullTo, status: r.status, statusLabel: r.statusLabel, basis: r.basis, noDir: r.noDir, directoryUnmatched: r.directoryUnmatched });
+        fullFrom: r.fullFrom, fullTo: r.fullTo, status: r.status, statusLabel: r.statusLabel, basis: r.basis, noDir: r.noDir, directoryUnmatched: r.directoryUnmatched,
+        groupId: r.groupId || '', shared: !!r.shared, sharedCount: r.sharedCount || 0, shareProgress: !!r.shareProgress });
       r.next += take; quota -= take; total -= take;
     }
     if (list.length) map[d] = list;
@@ -4844,6 +4964,7 @@ function exercisePlanCard() {
           '<span class="small">' + esc(r.chapter + (r.section ? ' · ' + r.section : '')) + '</span>' +
           '<span class="chip">第 ' + r.from + '–' + r.to + ' 页</span>' +
           '<span class="badge ' + stCls + '">' + esc(st.label) + '</span>' +
+          (r.shared ? '<span class="badge teal" title="共享习题组：同组课程节共用同一段页码">共享 ' + (r.sharedCount || 0) + ' 节</span>' : '') +
           '<span class="small muted">' + esc(basisTxt) + '</span>' +
           exerciseReminderHtml(r) +
           '<span class="small muted">已完成到第 <b>' + (r.pct > 0 ? r.doneTo : r.from - 1) + '</b> 页（剩 ' + r.remaining + ' 页）</span>' +
@@ -4920,11 +5041,16 @@ function exerciseBindingCard() {
     sectionCount += g.rows.length;
     g.rows.forEach(function (ch) { if (exRowUsesLegacy(ch)) legacyCount++; });
   });
+  const allRows = [];
+  groups.forEach(function (g) { g.rows.forEach(function (r) { allRows.push(r); }); });
   const bindRowHtml = function (ch, pdfsFor) {
     const hasSec = !!(state.exBindings && state.exBindings[ch.key]);
+    const rawSec = hasSec ? state.exBindings[ch.key] : null;
     const legacyBind = state.exBindings && state.exBindings[ch.legacyKey];
-    const cur = hasSec ? state.exBindings[ch.key] : legacyBind;
+    const cur = hasSec ? exEffectiveBinding(ch.key) : legacyBind;
     const manualCur = cur && cur.manualPages ? cur : null;
+    const group = rawSec && rawSec.groupId ? exGroupOfBinding(ch.key) : null;
+    const groupMembers = group ? exGroupMemberKeys(group.id) : [];
     const usingLegacy = exRowUsesLegacy(ch);
     let pagePdfs = (pdfsFor && pdfsFor.length ? pdfsFor : []).slice();
     if (cur && cur.pdfId && !pagePdfs.some(function (p) { return p.id === cur.pdfId; })) {
@@ -4933,6 +5059,21 @@ function exerciseBindingCard() {
     }
     if (!pagePdfs.length) pagePdfs = (state.pdfs || []).slice();
     const pagePdfId = manualCur ? manualCur.pdfId : ((pagePdfs[0] && pagePdfs[0].id) || '');
+    const otherOpts = allRows.filter(function (r) { return r.key !== ch.key; }).map(function (r) {
+      const selected = groupMembers.indexOf(r.key) >= 0 ? ' selected' : '';
+      const lab = (r.subject || '未分类') + ' · ' + (r.chapter || '') + (r.section ? ' · ' + r.section : '');
+      return '<option value="' + esc(r.key) + '"' + selected + '>' + esc(lab) + '</option>';
+    }).join('');
+    const shareRows = otherOpts
+      ? '<label class="small muted">共享到其他课程节（可多选）<select multiple size="3" data-ex-group-members="' + esc(ch.key) + '" style="min-width:220px;max-width:380px">' + otherOpts + '</select></label>'
+      : '';
+    const groupControls = group
+      ? '<label class="small muted" style="display:flex;align-items:center;gap:4px"><input type="checkbox" data-ex-group-share="' + esc(group.id) + '"' + (group.shareProgress ? ' checked' : '') + '> 共享学习进度</label>' +
+        '<button class="btn sm ghost" type="button" data-act="ex-group-split" data-key="' + esc(ch.key) + '">拆出单独设置</button>'
+      : '';
+    const groupBadge = group
+      ? '<span class="badge teal" title="同组课程节共享同一段页码，修改一次全组生效">共享组 · 第 ' + manualCur.from + '–' + manualCur.to + ' 页（' + groupMembers.length + ' 节）</span>'
+      : (manualCur ? '<span class="badge green">手动页码 · 第 ' + manualCur.from + '–' + manualCur.to + ' 页</span>' : '');
     const manualHtml = '<div class="ex-manual-pages" style="flex:1 0 100%;margin-top:2px">' +
       '<div class="small muted" style="margin-bottom:2px">手动输入页码（自动匹配不到时用）' + (manualCur ? '：第 ' + manualCur.from + '–' + manualCur.to + ' 页' : '') + '</div>' +
       '<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px">' +
@@ -4946,12 +5087,13 @@ function exerciseBindingCard() {
         '<label class="small muted">止页<input type="number" min="1" data-ex-page-to="' + esc(ch.key) + '" value="' + (manualCur ? manualCur.to : '') + '" placeholder="例如 15" style="width:70px"></label>' +
         '<button class="btn sm primary" type="button" data-act="ex-page-save" data-key="' + esc(ch.key) + '">保存页码</button>' +
         (manualCur ? '<button class="btn sm ghost" type="button" data-act="ex-page-clear" data-key="' + esc(ch.key) + '">取消手动页码</button>' : '') +
+        shareRows + groupControls +
       '</div></div>';
     return '<div class="rvline" style="gap:8px;flex-wrap:wrap;align-items:center">' +
       '<span class="badge violet">' + esc(ch.subject) + '</span>' +
       '<span class="small">' + esc(ch.chapter) + (ch.section ? ' · ' + esc(ch.section) : '') + '</span>' +
       (usingLegacy ? '<span class="badge amber" title="旧版本按章绑定的数据仍会生效，可改为更细的按节绑定">沿用旧章级绑定</span><span class="small muted">可改为更细的按节绑定</span>' : '') +
-      (manualCur ? '<span class="badge green">手动页码 · 第 ' + manualCur.from + '–' + manualCur.to + ' 页</span>' : '') +
+      groupBadge +
       '<span class="spacer"></span>' +
       '<label class="small muted">手动指定对应节<select data-ex-bind="' + esc(ch.key) + '" style="max-width:360px">' + exBindOptions(pdfsFor, cur) + '</select></label>' +
       manualHtml +
@@ -5022,6 +5164,7 @@ function setExBinding(courseKey, val) {
       if (pdfId && chapter) state.exBindings[courseKey] = { pdfId: pdfId, chapter: chapter, updatedAt: Date.now() };
     }
   }
+  exGroupCleanup();
   syncExerciseReminders();
   save(true);
   render();
@@ -5045,6 +5188,7 @@ function setExBindingBatch(groupKey, val) {
   if (!raw) {
     keys.forEach(function (k) { delete state.exBindings[k]; });
     delete state.exBindings[groupKey];
+    exGroupCleanup();
     syncExerciseReminders();
     save(true);
     render();
@@ -5059,6 +5203,7 @@ function setExBindingBatch(groupKey, val) {
       keys.forEach(function (k) { state.exBindings[k] = { pdfId: pdfId, chapter: chapter, updatedAt: now }; });
     }
   }
+  exGroupCleanup();
   syncExerciseReminders();
   save(true);
   render();
@@ -5066,8 +5211,10 @@ function setExBindingBatch(groupKey, val) {
 }
 function setExBindingPages(courseKey, clear) {
   if (!state.exBindings) state.exBindings = {};
+  if (!state.exBindGroups) state.exBindGroups = {};
   if (clear) {
     delete state.exBindings[courseKey];
+    exGroupCleanup();
     syncExerciseReminders();
     save(true);
     render(true);
@@ -5090,11 +5237,49 @@ function setExBindingPages(courseKey, clear) {
   const pdf = (state.pdfs || []).filter(function (p) { return p.id === pdfId; })[0];
   if (!pdf) { toast('所选 PDF 不存在，请刷新页面后重试', 'warn'); return; }
   if (Number(pdf.pageCount) > 0 && to > Number(pdf.pageCount)) { toast('止页不能超过 PDF 总页数（' + pdf.pageCount + ' 页）', 'warn'); return; }
-  state.exBindings[courseKey] = { pdfId: pdfId, from: from, to: to, manualPages: true, updatedAt: Date.now() };
+  const now = Date.now();
+  const prev = state.exBindings[courseKey];
+  const prevGroup = prev && prev.groupId ? exGroupOfBinding(courseKey) : null;
+  const prevGroupId = prev && prev.groupId ? prev.groupId : '';
+  const pickedMembers = [];
+  const memEl = findEl('data-ex-group-members');
+  if (memEl && memEl.options) {
+    Array.prototype.forEach.call(memEl.options, function (o) { if (o.selected && o.value && o.value !== courseKey) pickedMembers.push(o.value); });
+  }
+  let shareChecked = null;
+  if (prevGroupId) {
+    const shareEls = document.querySelectorAll('[data-ex-group-share]');
+    for (let i = 0; i < shareEls.length; i++) if (shareEls[i].getAttribute('data-ex-group-share') === prevGroupId) { shareChecked = !!shareEls[i].checked; break; }
+  }
+  const memberSet = {};
+  if (prevGroup) exGroupMemberKeys(prevGroup.id).forEach(function (k) { memberSet[k] = 1; });
+  pickedMembers.forEach(function (k) { memberSet[k] = 1; });
+  memberSet[courseKey] = 1;
+  const members = Object.keys(memberSet);
+  let gid = '';
+  if (members.length > 1) {
+    gid = prevGroup ? prevGroup.id : uid('exg');
+    const shareProgress = shareChecked !== null ? shareChecked : (prevGroup ? !!prevGroup.shareProgress : true);
+    state.exBindGroups[gid] = { id: gid, pdfId: pdfId, from: from, to: to, manualPages: true, shareProgress: shareProgress, updatedAt: now };
+    members.forEach(function (k) {
+      state.exBindings[k] = { pdfId: pdfId, from: from, to: to, manualPages: true, updatedAt: now, groupId: gid };
+    });
+  } else {
+    state.exBindings[courseKey] = { pdfId: pdfId, from: from, to: to, manualPages: true, updatedAt: now };
+  }
+  exGroupCleanup();
+  if (gid && state.exBindGroups[gid] && state.exBindGroups[gid].shareProgress) {
+    let maxPct = 0;
+    exGroupProgressKeys(gid, pdfId).forEach(function (k) {
+      const p = state.pdfProg && state.pdfProg[k];
+      if (p && Number(p.pct) > maxPct) maxPct = Number(p.pct) || 0;
+    });
+    exGroupShareApply(gid, pdfId, maxPct);
+  }
   syncExerciseReminders();
   save(true);
   render(true);
-  toast('已为这一节手动设定页码：第 ' + from + '–' + to + ' 页', 'ok');
+  toast(members.length > 1 ? ('已为 ' + members.length + ' 个课程节保存共享页码：第 ' + from + '–' + to + ' 页') : ('已为这一节手动设定页码：第 ' + from + '–' + to + ' 页'), 'ok');
 }
 
 /* ---------- 成绩录入与成绩曲线 ---------- */
@@ -5761,6 +5946,9 @@ document.addEventListener('click', function (e) {
     case 'ex-page-clear':
       setExBindingPages(el.dataset.key, true);
       break;
+    case 'ex-group-split':
+      splitExBindingGroup(el.dataset.key);
+      break;
     case 'study-map-export':
       exportStudyMapExcel();
       break;
@@ -6403,6 +6591,11 @@ document.addEventListener('change', function (e) {
       render();
       toast('已归到「' + (c.subject || '未分类') + '」', 'ok');
     }
+    return;
+  }
+  const shareEl = e.target.closest ? e.target.closest('[data-ex-group-share]') : null;
+  if (shareEl) {
+    setExGroupShare(shareEl.getAttribute('data-ex-group-share'), !!shareEl.checked);
     return;
   }
   const batchEl = e.target.closest ? e.target.closest('[data-ex-bind-batch]') : null;
@@ -8884,7 +9077,11 @@ function pdfRecommendations() {
     done.forEach(function (dc) {
       let basis = '章节匹配';
       let from = 0, to = 0;
-      const rawBind = state.exBindings && (state.exBindings[dc.skey] || state.exBindings[dc.legacyKey]);
+      const rawSec = state.exBindings && state.exBindings[dc.skey];
+      const rawLegacy = state.exBindings && state.exBindings[dc.legacyKey];
+      const group = rawSec && rawSec.groupId ? exGroupOfBinding(dc.skey) : null;
+      const effective = rawSec ? exEffectiveBinding(dc.skey) : rawLegacy;
+      const rawBind = effective || rawSec || rawLegacy;
       const bind = (rawBind && (state.pdfs || []).some(function (p) { return p.id === rawBind.pdfId; })) ? rawBind : null;
       if (bind && bind.pdfId && bind.pdfId !== pdf.id) return;
       let hit = [];
@@ -8922,20 +9119,59 @@ function pdfRecommendations() {
       const legacyProgKey = pdf.id + '|' + dc.subject + '|' + dc.nk;
       const key = dc.ns ? (legacyProgKey + '|' + dc.ns) : legacyProgKey;
       const prog = (state.pdfProg || {})[key] || (state.pdfProg || {})[legacyProgKey] || {};
+      const memberKeys = group ? exGroupMemberKeys(group.id) : [];
+      const shared = !!(group && memberKeys.length > 1);
+      let pctVal = Number(prog.pct) || 0;
+      if (group && group.shareProgress) {
+        memberKeys.forEach(function (mk) {
+          const gp = (state.pdfProg || {})[exProgressKeyForMember(pdf.id, mk)];
+          if (gp && Number(gp.pct) > pctVal) pctVal = Number(gp.pct) || 0;
+        });
+      }
       out.push({
         key: key, pdfId: pdf.id, name: pdf.name, subject: dc.subject, chapter: dc.chapter, section: dc.section,
-        from: from, to: to, pageCount: pdf.pageCount, basis: basis, manual: !!pdf.manual, ocr: !!pdf.ocr, pct: Number(prog.pct) || 0,
-        noDir: !(pdf.chapters && pdf.chapters.length), directoryUnmatched: !bound && !hit.length, manualBound: bound, manualPages: manualPages
+        from: from, to: to, pageCount: pdf.pageCount, basis: basis, manual: !!pdf.manual, ocr: !!pdf.ocr, pct: pctVal,
+        noDir: !(pdf.chapters && pdf.chapters.length), directoryUnmatched: !bound && !hit.length, manualBound: bound, manualPages: manualPages,
+        groupId: group ? group.id : '', shared: shared, sharedCount: memberKeys.length,
+        shareProgress: group ? !!group.shareProgress : false, memberKeys: memberKeys
       });
     });
+  });
+  return out;
+}
+function dedupeExerciseRecs(list) {
+  const out = [], seen = {};
+  (list || []).forEach(function (r) {
+    if (!r) return;
+    const dk = r.groupId ? ('g:' + r.groupId) : ('k:' + r.key);
+    if (seen[dk]) {
+      const prev = seen[dk];
+      if (r.sharedCount > (prev.sharedCount || 0)) prev.sharedCount = r.sharedCount;
+      if (!prev.memberKeys && r.memberKeys) prev.memberKeys = r.memberKeys;
+      if (r.shareProgress !== undefined) prev.shareProgress = prev.shareProgress || r.shareProgress;
+      return;
+    }
+    const copy = Object.assign({}, r);
+    seen[dk] = copy;
+    out.push(copy);
   });
   return out;
 }
 function setPdfProgress(key, pct) {
   if (!state.pdfProg) state.pdfProg = {};
   const v = clamp(Math.round(Number(pct) || 0), 0, 100);
-  const prev = state.pdfProg[key] || {};
-  state.pdfProg[key] = Object.assign({}, prev, { pct: v, ts: Date.now() });
+  let sharedGroup = null;
+  Object.keys(state.exBindGroups || {}).forEach(function (gid) {
+    const g = state.exBindGroups[gid];
+    if (!g || !g.shareProgress) return;
+    if (exGroupProgressKeys(gid, g.pdfId).indexOf(key) >= 0) sharedGroup = gid;
+  });
+  if (sharedGroup) {
+    exGroupShareApply(sharedGroup, state.exBindGroups[sharedGroup].pdfId, v);
+  } else {
+    const prev = state.pdfProg[key] || {};
+    state.pdfProg[key] = Object.assign({}, prev, { pct: v, ts: Date.now() });
+  }
   syncExerciseReminders();
   save(true);
   return v;
