@@ -769,7 +769,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
-const APP_BUILD = '2026-12-18-b';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
+const APP_BUILD = '2026-12-18-c';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -3311,11 +3311,11 @@ function refreshPointsChip() {
   if (chip) chip.title = '累计打卡积分 ' + p.total.toFixed(1) + ' 分 · 今天 +' + p.todayPts.toFixed(1) + ' 分（点击查看计划）';
 }
 let pendingRenderWhileEditing = false;
-function render() {
-  /* 学习轮次输入框正在编辑时先不重绘，避免同步/轮询把刚输入的值刷掉 */
+function render(force) {
+  /* 学习轮次/手动页码输入框正在编辑时先不重绘，避免同步/轮询把刚输入的值刷掉 */
   const ae = document.activeElement;
-  if (ae && ae.closest && (ae.closest('form[data-form="rounds"]') || ae.closest('form[data-form="subjects"]'))) { pendingRenderWhileEditing = true; return; }
-  if (ae && ae.matches && (ae.matches('[data-subj-rounds]') || ae.matches('[data-chap-rounds]'))) { pendingRenderWhileEditing = true; return; }
+  if (!force && ae && ae.closest && (ae.closest('form[data-form="rounds"]') || ae.closest('form[data-form="subjects"]'))) { pendingRenderWhileEditing = true; return; }
+  if (!force && ae && ae.matches && (ae.matches('[data-subj-rounds]') || ae.matches('[data-chap-rounds]') || ae.matches('[data-ex-page-from],[data-ex-page-to],[data-ex-done]'))) { pendingRenderWhileEditing = true; return; }
   pendingRenderWhileEditing = false;
   ensureCourseSubjectLinks();
   applyTitle();
@@ -4933,9 +4933,9 @@ function exerciseBindingCard() {
     }
     if (!pagePdfs.length) pagePdfs = (state.pdfs || []).slice();
     const pagePdfId = manualCur ? manualCur.pdfId : ((pagePdfs[0] && pagePdfs[0].id) || '');
-    const manualHtml = '<details class="ex-manual-pages" style="flex:1 0 100%">' +
-      '<summary class="small muted">手动输入页码（自动匹配不到时用）' + (manualCur ? '：第 ' + manualCur.from + '–' + manualCur.to + ' 页' : '') + '</summary>' +
-      '<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:4px">' +
+    const manualHtml = '<div class="ex-manual-pages" style="flex:1 0 100%;margin-top:2px">' +
+      '<div class="small muted" style="margin-bottom:2px">手动输入页码（自动匹配不到时用）' + (manualCur ? '：第 ' + manualCur.from + '–' + manualCur.to + ' 页' : '') + '</div>' +
+      '<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px">' +
         '<label class="small muted">PDF<select data-ex-page-pdf="' + esc(ch.key) + '" style="max-width:200px">' +
           pagePdfs.map(function (p) {
             return '<option value="' + esc(p.id) + '"' + (p.id === pagePdfId ? ' selected' : '') + '>' + esc(p.name || 'PDF') + '</option>';
@@ -4946,7 +4946,7 @@ function exerciseBindingCard() {
         '<label class="small muted">止页<input type="number" min="1" data-ex-page-to="' + esc(ch.key) + '" value="' + (manualCur ? manualCur.to : '') + '" placeholder="例如 15" style="width:70px"></label>' +
         '<button class="btn sm primary" type="button" data-act="ex-page-save" data-key="' + esc(ch.key) + '">保存页码</button>' +
         (manualCur ? '<button class="btn sm ghost" type="button" data-act="ex-page-clear" data-key="' + esc(ch.key) + '">取消手动页码</button>' : '') +
-      '</div></details>';
+      '</div></div>';
     return '<div class="rvline" style="gap:8px;flex-wrap:wrap;align-items:center">' +
       '<span class="badge violet">' + esc(ch.subject) + '</span>' +
       '<span class="small">' + esc(ch.chapter) + (ch.section ? ' · ' + esc(ch.section) : '') + '</span>' +
@@ -5070,7 +5070,7 @@ function setExBindingPages(courseKey, clear) {
     delete state.exBindings[courseKey];
     syncExerciseReminders();
     save(true);
-    render();
+    render(true);
     toast('已取消手动页码，恢复自动匹配', 'ok');
     return;
   }
@@ -5093,7 +5093,7 @@ function setExBindingPages(courseKey, clear) {
   state.exBindings[courseKey] = { pdfId: pdfId, from: from, to: to, manualPages: true, updatedAt: Date.now() };
   syncExerciseReminders();
   save(true);
-  render();
+  render(true);
   toast('已为这一节手动设定页码：第 ' + from + '–' + to + ' 页', 'ok');
 }
 
@@ -6341,9 +6341,10 @@ document.addEventListener('input', function (e) {
 document.addEventListener('focusout', function (e) {
   const el = e.target;
   const roundBox = el && el.closest ? (el.closest('form[data-form="rounds"]') || el.closest('[data-subj-rounds]') || el.closest('[data-chap-rounds]')) : null;
-  if (!roundBox) return;
-  applyRoundInputs(true);
-  if (pendingRenderWhileEditing) setTimeout(function () { render(); }, 0);
+  if (roundBox) { applyRoundInputs(true); if (pendingRenderWhileEditing) setTimeout(function () { render(); }, 0); return; }
+  if (el && el.matches && el.matches('[data-ex-page-from],[data-ex-page-to],[data-ex-done]')) {
+    if (pendingRenderWhileEditing) setTimeout(function () { render(); }, 0);
+  }
 });
 /* 按天打卡：展开/收起只在用户手动点击时发生，并把状态存进 state.ui.dayOpen（重绘、刷新都不丢） */
 document.addEventListener('toggle', function (e) {
