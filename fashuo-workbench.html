@@ -769,7 +769,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
-const APP_BUILD = '2026-12-18-d';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
+const APP_BUILD = '2026-12-22-a';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -1453,6 +1453,8 @@ function coerceState(raw) {
       q.reviewDone = Math.max(0, Math.min(50, Number(q.reviewDone) || 0));
       q.done = q.reviewDone >= q.reviewTarget;
       q.wrong = !!q.wrong;
+      const mr = Number(q.manualRound);
+      q.manualRound = (Number.isInteger(mr) && mr > 0) ? Math.min(99, mr) : 0;
     });
   });
   s.wrong = s.wrong.filter(function (w) {
@@ -3666,9 +3668,18 @@ function studyMapModel() {
         (x.shared ? '（共享 ' + (x.sharedCount || 0) + ' 节）' : '');
     });
     const reLines = [], reTexts = [];
-    (reMap[d] || []).forEach(function (x) {
-      reLines.push('<span class="badge violet">' + esc(x.subject) + '</span> ' + esc(x.name || '') + ' 第 ' + x.round + ' 次');
-      reTexts.push((x.subject || '') + ' ' + (x.name || '') + ' 第 ' + x.round + ' 次');
+    const todayReals = realTasksForDate(d, reMap);
+    const seenR = {};
+    todayReals.forEach(function (x) {
+      if (seenR[x.id]) return;
+      seenR[x.id] = 1;
+      if (x.source === 'manualRound') {
+        reLines.push('<span class="badge amber">手动第 ' + x.manualRound + ' 轮</span> ' + esc(x.subject || '') + ' ' + esc(x.name || ''));
+        reTexts.push('手动第 ' + x.manualRound + ' 轮：' + (x.subject || '') + ' ' + (x.name || ''));
+      } else {
+        reLines.push('<span class="badge violet">' + esc(x.subject) + '</span> ' + esc(x.name || '') + ' 第 ' + (x.round || 1) + ' 次');
+        reTexts.push((x.subject || '') + ' ' + (x.name || '') + ' 第 ' + (x.round || 1) + ' 次');
+      }
     });
     const corrCourses = [], seenC = {};
     state.courses.forEach(function (c) {
@@ -3678,9 +3689,10 @@ function studyMapModel() {
         if (!seenC[c.id]) { seenC[c.id] = 1; corrCourses.push(c); }
       }
     });
-    const corrList = [], seenR = {};
+    const corrList = [];
     corrCourses.forEach(function (c) {
       studyMapMatchingReal(c).forEach(function (q) {
+        if ((Number(q.manualRound) || 0) > 0) return;
         if (seenR[q.id]) return;
         seenR[q.id] = 1; corrList.push(q);
       });
@@ -3704,7 +3716,7 @@ function studyMapModel() {
       remarkHtml: remarkHtml, remarkText: remarkList.join('、') || '—',
       exHtml: exHtml, exText: exTexts.join('；') || '—',
       realHtml: realHtml, realText: realText,
-      hasContent: orderedTasks.length > 0 || exList.length > 0 || (reMap[d] && reMap[d].length > 0) || remarkList.length > 0 || corrList.length > 0
+      hasContent: orderedTasks.length > 0 || exList.length > 0 || todayReals.length > 0 || remarkList.length > 0 || corrList.length > 0
     };
   });
   return { today: today, exam: exam, days: days, rows: outRows, rangeNote: rangeNote, inclusiveExam: inclusiveExam, any: outRows.some(function (r) { return r.hasContent; }) };
@@ -3757,6 +3769,7 @@ function viewOverview() {
   const due = dueReviews();
   const rec = recommendToday();
   const exInfo = exercisePlanInfo();
+  const todayReals = realTasksForDate(todayStr());
   const subs = subjectStats();
   const op = Math.round(st.overall * 100);
   const today = todayStr();
@@ -3807,6 +3820,12 @@ function viewOverview() {
       (exInfo.allRecs && exInfo.allRecs.length
         ? '<div class="warnbox" style="margin-top:12px">' + exInfo.allRecs.map(function (r) {
             return '<div style="margin:2px 0">' + exerciseReminderHtml(r) + '</div>';
+          }).join('') + '</div>'
+        : '') +
+      (todayReals.length
+        ? '<div class="warnbox" style="margin-top:12px"><b>今日真题任务</b>：' + todayReals.map(function (x) {
+            return '<span style="margin:2px 6px 2px 0"><span class="badge violet">' + esc(x.subject || '') + '</span> ' +
+              esc(x.name || '真题') + (x.source === 'manualRound' ? ' <span class="badge amber">手动第 ' + x.manualRound + ' 轮</span>' : '') + '</span>';
           }).join('') + '</div>'
         : '') +
       (plan.exam && plan.behindToday > 0
@@ -4414,6 +4433,159 @@ function filteredQuestions(kind) {
   return list;
 }
 function qDone(q) { return Number(q.reviewDone) >= (Number(q.reviewTarget) || 1); }
+
+/* ---------- 真题：手动指定第 X 轮 + 当天任务汇总 ---------- */
+function parseManualRoundValue(val) {
+  let t = String(val == null ? '' : val).trim();
+  t = t.replace(/[０-９]/g, function (ch) {
+    return String.fromCharCode(ch.charCodeAt(0) - 65248);
+  });
+  if (!/^\d+$/.test(t)) return { ok: false, msg: '轮次必须为正整数' };
+  const n = Number(t);
+  if (!Number.isInteger(n) || n < 1 || n > 99) {
+    return { ok: false, msg: '轮次必须为 1–99 的正整数' };
+  }
+  return { ok: true, value: n };
+}
+
+function setRealManualRounds(ids, roundInput) {
+  const list = Array.isArray(ids) ? ids : [ids];
+  if (!list.length) { toast('请先勾选要指定的真题', 'warn'); return false; }
+  const parsed = parseManualRoundValue(roundInput);
+  if (!parsed.ok) { toast(parsed.msg, 'warn'); return false; }
+  const round = parsed.value;
+  const realList = (state.questions && state.questions.real) || [];
+  const byId = {};
+  realList.forEach(function (q) { if (q && q.id) byId[q.id] = q; });
+  const seen = {};
+  let n = 0;
+  list.forEach(function (id) {
+    if (!id || seen[id]) return;
+    seen[id] = 1;
+    const q = byId[id];
+    if (!q) { toast('真题不存在：' + id, 'warn'); return; }
+    q.manualRound = round;
+    q.manualRoundUpdatedAt = Date.now();
+    n++;
+  });
+  if (!n) return false;
+  save();
+  render();
+  toast('已为 ' + n + ' 道真题指定第 ' + round + ' 轮', 'ok');
+  return true;
+}
+
+function clearRealManualRounds(ids) {
+  const list = Array.isArray(ids) ? ids : [ids];
+  const realList = (state.questions && state.questions.real) || [];
+  const byId = {};
+  realList.forEach(function (q) { if (q && q.id) byId[q.id] = q; });
+  const seen = {};
+  let n = 0;
+  list.forEach(function (id) {
+    if (!id || seen[id]) return;
+    seen[id] = 1;
+    const q = byId[id];
+    if (q && (Number(q.manualRound) || 0) > 0) {
+      q.manualRound = 0;
+      q.manualRoundUpdatedAt = Date.now();
+      n++;
+    }
+  });
+  if (!n) { toast('这些真题没有手动轮次绑定', 'warn'); return false; }
+  save();
+  render();
+  toast('已取消 ' + n + ' 道真题的轮次绑定', 'ok');
+  return true;
+}
+
+/* 学科已完成到第几轮：按现有 courseRounds(c)/reviewed 口径派生，不落库 */
+function subjectCompletedRounds(subject) {
+  const cs = (state.courses || []).filter(function (c) {
+    return (c.subject || '未分类') === subject;
+  });
+  if (!cs.length) return 0;
+  let maxR = 0;
+  cs.forEach(function (c) { maxR = Math.max(maxR, Number(courseRounds(c)) || 0); });
+  let done = 0;
+  for (let r = 1; r <= maxR; r++) {
+    const pool = cs.filter(function (c) {
+      return (Number(courseRounds(c)) || 0) >= r;
+    });
+    const allDone = pool.length > 0 && pool.every(function (c) {
+      return (Number(c.reviewed) || 0) >= r;
+    });
+    if (allDone) done = r;
+    else break;
+  }
+  return done;
+}
+
+/* 手动绑定到第 r 轮的真题：学科完成到第 r 轮后才进入当天任务，直到完成 */
+function manualRealTasksFor(date) {
+  const today = todayStr();
+  const out = [];
+  (state.questions && state.questions.real || []).forEach(function (q) {
+    if (!q || !q.id) return;
+    const r = Number(q.manualRound) || 0;
+    if (r <= 0 || qDone(q)) return;
+    const subject = q.subject || '未分类';
+    if (subjectCompletedRounds(subject) < r) return;
+    const cs = (state.courses || []).filter(function (c) {
+      return (c.subject || '未分类') === subject && (Number(courseRounds(c)) || 0) >= r;
+    });
+    let doneDate = '';
+    cs.forEach(function (c) {
+      const log = Array.isArray(c.reviewLog) ? c.reviewLog : [];
+      if (log.length >= r && /^\d{4}-\d{2}-\d{2}$/.test(String(log[r - 1] || ''))) {
+        const d = String(log[r - 1]);
+        if (!doneDate || d > doneDate) doneDate = d;
+      }
+    });
+    if (date === today || (doneDate && date === doneDate)) {
+      out.push({
+        id: q.id, kind: 'real', source: 'manualRound',
+        name: q.name || String(q.stem || '').slice(0, 24) || '真题',
+        subject: subject, chapter: q.chapter || '', section: q.section || '',
+        manualRound: r
+      });
+    }
+  });
+  return out;
+}
+
+/* 某天需要完成的真题：原有自动真题计划（排除手动绑定的）+ 手动第 X 轮真题 */
+function realTasksForDate(date, reMap) {
+  const map = reMap || realScheduleMap();
+  const out = [];
+  const seen = {};
+  (map[date] || []).forEach(function (x) {
+    const q = findQuestion('real', x.id);
+    if (q && (Number(q.manualRound) || 0) > 0) return;
+    if (seen[x.id]) return;
+    seen[x.id] = 1;
+    out.push({ id: x.id, kind: 'real', source: 'auto', name: x.name || '真题',
+      subject: x.subject || '未分类', round: x.round || 1 });
+  });
+  manualRealTasksFor(date).forEach(function (x) {
+    if (!seen[x.id]) { seen[x.id] = 1; out.push(x); }
+  });
+  return out;
+}
+
+/* 统一汇总某天三类任务：课程 / 习题 / 真题 */
+function todayTasksFor(date) {
+  const rows = scheduleRows(planInfo());
+  const row = rows.filter(function (r) { return r.date === date; })[0] || { tasks: [] };
+  const exMap = exerciseScheduleMap();
+  return {
+    date: date,
+    courses: (row.tasks || []).slice(),
+    exercises: (exMap[date] || []).slice(),
+    reals: realTasksForDate(date)
+  };
+}
+
 function questionItem(kind, q) {
   const qo = splitStemOptions(q.stem);
   const target = Number(q.reviewTarget) || 1;
@@ -4429,6 +4601,7 @@ function questionItem(kind, q) {
       (qDone(q) ? '<span class="badge green">已完成</span>' : '<span class="badge">未完成</span>') +
       (q.wrong ? '<span class="badge red">错题复习中</span>' : '') +
       '<span class="badge">复习 ' + done + '/' + target + ' 次</span>' +
+      ((Number(q.manualRound) || 0) > 0 ? '<span class="badge amber">手动第 ' + Number(q.manualRound) + ' 轮</span>' : '') +
     '</div>' +
     '<div class="stem clamp"><b>' + esc(q.name || q.stem.slice(0, 30)) + '</b></div>' +
     '<div class="stem clamp">' + esc(qo.stem) + '</div>' + optionsHtml(qo.options) +
@@ -4438,7 +4611,12 @@ function questionItem(kind, q) {
       '<button class="btn sm primary" data-act="real-review" data-kind="' + kind + '" data-id="' + q.id + '">学习 +1</button>' +
       '<label class="row small muted" style="gap:4px">计划次数' +
         '<input class="num-in" type="number" min="1" max="50" step="1" value="' + target + '" data-review-target data-kind="' + kind + '" data-id="' + q.id + '" style="width:62px"></label>' +
-      '<button class="btn sm ghost" data-act="edit-q" data-kind="' + kind + '" data-id="' + q.id + '">编辑</button>' +
+      (kind === 'real' ? ('<label class="row small muted" style="gap:4px">指定第' +
+        '<input class="num-in" type="number" min="1" max="99" step="1" value="' + ((Number(q.manualRound) || 0) > 0 ? Number(q.manualRound) : '') +
+        '" data-real-round-input="' + esc(q.id) + '" style="width:56px" placeholder="轮次">轮' +
+        '<button class="btn sm primary" type="button" data-act="real-round-save" data-id="' + esc(q.id) + '">保存轮次</button>' +
+        '<button class="btn sm ghost" type="button" data-act="real-round-clear" data-id="' + esc(q.id) + '">取消</button></label>') : '') +
+      '<button class="btn sm ghost" data-act="edit-q" data-kind="' + kind + '" data-id="' + esc(q.id) + '">编辑</button>' +
       '<button class="btn sm danger" data-act="del-q" data-kind="' + kind + '" data-id="' + q.id + '">删除</button>' +
     '</div>' +
   '</div>';
@@ -5523,6 +5701,17 @@ function dayCards(rows) {
 
       '</label>';
     }).join('') : '<p class="help" style="margin:6px 0">这一天没有安排任务。</p>';
+    const reMapDay = realScheduleMap();
+    const dayReals = realTasksForDate(r.date, reMapDay);
+    const realLine = dayReals.length
+      ? '<div class="day-real">' + dayReals.map(function (x) {
+          const rlabel = x.source === 'manualRound'
+            ? ' <span class="badge amber">手动第 ' + x.manualRound + ' 轮</span>'
+            : (x.round ? ' <span class="small muted">第 ' + x.round + ' 次</span>' : '');
+          return '<span class="ex-tag"><span class="badge violet">真题</span> <b>' + esc(x.subject || '') + '</b> ' +
+            esc(x.name || '真题') + rlabel + '</span>';
+        }).join('') + '</div>'
+      : '';
     const exLine = (r.exPages && r.exPages.length)
       ? '<div class="day-ex">' + r.exPages.map(function (x) {
           const st = x.status || 'todo';
@@ -5563,7 +5752,7 @@ function dayCards(rows) {
         (r.left >= 0 ? '<span class="small muted">距考试 ' + r.left + ' 天</span>' : '') +
         st +
       '</summary>' +
-      '<div class="day-body">' + body + exLine + finishedLine +
+      '<div class="day-body">' + body + exLine + realLine + finishedLine +
         '<div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap">' +
           '<button class="btn sm ghost" data-act="rest-day-toggle" data-date="' + r.date + '">' +
             (state.restDays[r.date] ? '取消休息日' : '设为休息日') + '</button>' +
@@ -5739,6 +5928,12 @@ function realPlanCard() {
       '<span class="small muted">勾选后点「确认计划」，总览会显示总进度</span>' +
       '<button class="btn sm primary" data-act="real-plan-confirm">确认计划</button>' +
       (confirmed ? '<span class="badge green">已确认 ' + ids.length + ' 份</span>' : '') + '</div>' +
+    '<div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">' +
+      '<label class="small muted">批量指定：第 <input type="number" id="realBatchRound" min="1" max="99" step="1" style="width:64px" placeholder="轮次"> 轮</label>' +
+      '<button class="btn sm primary" type="button" data-act="real-round-batch-save">应用到已勾选真题</button>' +
+      '<button class="btn sm ghost" type="button" data-act="real-round-batch-clear">取消已勾选轮次</button>' +
+      '<span class="small muted">已勾选 ' + ids.length + ' 份</span>' +
+    '</div>' +
     '<div class="stack">' + list.map(function (q) {
       const on = ids.indexOf(q.id) >= 0;
       return '<label class="row" style="gap:8px;align-items:center;cursor:pointer">' +
@@ -5747,9 +5942,10 @@ function realPlanCard() {
         '<span>' + esc(q.name || q.stem.slice(0, 24)) + '</span>' +
         '<span class="chip">' + esc(q.subject) + (q.year ? ' · ' + q.year + ' 年' : '') + '</span>' +
         '<span class="badge">复习 ' + (Number(q.reviewDone) || 0) + '/' + (Number(q.reviewTarget) || 1) + '</span>' +
+        ((Number(q.manualRound) || 0) > 0 ? '<span class="badge amber">手动第 ' + Number(q.manualRound) + ' 轮</span>' : '') +
       '</label>';
     }).join('') + '</div>' +
-    '<p class="help" style="margin-top:8px">名称前的方框用于选择要纳入计划的真题；「复习次数」可在真题页每道题前手动修改。</p></div>';
+    '<p class="help" style="margin-top:8px">名称前的方框用于选择要纳入计划的真题；「复习次数」可在真题页每道题前手动修改；单题手动指定轮次在真题页每题旁设置。</p></div>';
 }
 
 function reminderCard() {
@@ -6047,6 +6243,26 @@ document.addEventListener('click', function (e) {
       toast('真题计划已确认，总览会显示总进度', 'ok');
       break;
     }
+    case 'real-round-save': {
+      const qid = el.dataset.id || '';
+      const inp = Array.prototype.slice.call(document.querySelectorAll('[data-real-round-input]')).filter(function (x) {
+        return x.dataset.realRoundInput === qid;
+      })[0];
+      setRealManualRounds([qid], inp ? inp.value : '');
+      break;
+    }
+    case 'real-round-clear':
+      clearRealManualRounds([el.dataset.id || '']);
+      break;
+    case 'real-round-batch-save': {
+      const inp = document.getElementById('realBatchRound');
+      const ids = (state.realPlan && state.realPlan.ids) || [];
+      setRealManualRounds(ids, inp ? inp.value : '');
+      break;
+    }
+    case 'real-round-batch-clear':
+      clearRealManualRounds((state.realPlan && state.realPlan.ids) || []);
+      break;
     case 'rest-day-toggle': {
       const d = el.dataset.date || todayStr();
       if (state.restDays[d]) { delete state.restDays[d]; toast('已取消休息日：' + d); }
@@ -7210,6 +7426,7 @@ function submitQuestion() {
       stem: stem, answer: answer, year: year,
       name: name || (year ? year + ' 真题 · ' + subject : subject),
       reviewTarget: target, reviewDone: 0,
+      manualRound: 0,
       done: false, wrong: false, attempts: 0, createdAt: Date.now()
     });
     toast('已添加到' + KIND_LABEL[kind] + '库', 'ok');
