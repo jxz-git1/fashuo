@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -729,6 +729,23 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 .ex-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--line2)}
 .ex-row input{padding:3px 7px;font-size:12.5px}
 .day-ex{margin:2px 0 6px;display:flex;flex-wrap:wrap;gap:6px}
+/* 刷了个题 ShuaLeGeTi 题库 */
+.shua-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:10px}
+.shua-banklist{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 10px}
+.shua-bankchip{border:1px solid var(--line2);background:var(--card);border-radius:10px;padding:6px 10px;font-size:12.5px;cursor:pointer}
+.shua-bankchip.on{border-color:var(--blue,#5b7cfa);background:var(--blue-soft,#eef2ff);color:var(--blue,#445fd8);font-weight:600}
+.shua-stats{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+.shua-stem{font-size:14.5px;line-height:1.7;margin:8px 0 10px;white-space:pre-wrap}
+.shua-options{display:flex;flex-direction:column;gap:6px;margin:8px 0 10px}
+.shua-opt{display:flex;gap:8px;align-items:flex-start;text-align:left;border:1px solid var(--line2);border-radius:10px;padding:8px 10px;background:var(--card);cursor:pointer;font-size:13.5px;line-height:1.6;color:var(--ink)}
+.shua-opt:hover{border-color:var(--blue,#5b7cfa)}
+.shua-opt.on{border-color:var(--blue,#5b7cfa);background:var(--blue-soft,#eef2ff)}
+.shua-opt b{flex:none;min-width:20px}
+.shua-fb{margin:8px 0;padding:8px 10px;border-radius:10px;font-size:13px;line-height:1.6}
+.shua-fb.ok{background:var(--green-soft,#eaf7ef);color:#1f6f4f}
+.shua-fb.bad{background:var(--red-soft,#fdecec);color:#a13b3b}
+.shua-fb.info{background:var(--card2,#f4f6fb);color:var(--ink2)}
+.shua-qmeta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px}
 </style>
 </head>
 <body>
@@ -769,7 +786,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
-const APP_BUILD = '2026-12-22-a';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
+const APP_BUILD = '2026-12-23-a';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -818,7 +835,7 @@ function subjectPickOptions(sel, allowEmpty) {
   }).join('');
 }
 const INTERVALS = [1, 2, 4, 7, 15, 30];          // 艾宾浩斯复习间隔（天）
-const KIND_LABEL = { real: '真题', exercise: '习题' };
+const KIND_LABEL = { real: '真题' };
 const TAB_LABEL = {
   overview: '总览', courses: '课程', exercise: '习题',
   real: '真题', plan: '计划', review: '复习提醒'
@@ -1113,6 +1130,7 @@ function defaultState() {
     subjects: FIXED_SUBJECTS.map(function (x) { return { id: x.id, name: x.name }; }),
     courses: [],
     questions: { exercise: [], real: [] },
+    shuabanks: [],
     scores: [],
     wrong: [],
     pdfs: [],
@@ -1129,6 +1147,7 @@ function defaultState() {
     open: {},
     ui: {
       tab: 'overview',
+      shua: { bankId: '', idx: 0, selected: [], showAnswer: false, filter: 'all' },
       bank: {
         exercise: { q: '', subject: '', status: '', year: '' },
         real: { q: '', subject: '', status: '', year: '' }
@@ -1239,6 +1258,37 @@ function coerceState(raw) {
         pages: Array.isArray(p.pages) ? p.pages.slice(0, 400) : [],
         addedAt: Number(p.addedAt) || 0, path: String(p.path || ''), toc: !!p.toc
       };
+    });
+  }
+  if (Array.isArray(raw.shuabanks)) {
+    s.shuabanks = raw.shuabanks.filter(function (b) { return b && typeof b === 'object'; }).slice(0, 80).map(function (b) {
+      const bank = Object.assign({}, b, {
+        id: String(b.id || uid('shua')),
+        name: String(b.name || '题库').slice(0, 80),
+        sourceFileName: String(b.sourceFileName || ''),
+        subject: String(b.subject || '刑法'),
+        addedAt: Number(b.addedAt) || 0,
+        questions: (Array.isArray(b.questions) ? b.questions : []).filter(Boolean).map(function (q, qi) {
+          return Object.assign({}, q, {
+            id: String(q.id != null ? q.id : ('q' + qi + '_' + b.id)),
+            chapter: String(q.chapter || ''),
+            type: String(q.type || 'SINGLE'),
+            subtype: String(q.subtype || ''),
+            stem: String(q.stem || ''),
+            sharedStem: String(q.sharedStem || ''),
+            sharedOptions: Array.isArray(q.sharedOptions) ? q.sharedOptions : [],
+            options: Array.isArray(q.options) ? q.options : [],
+            answer: String(q.answer == null ? '' : q.answer),
+            analysis: String(q.analysis || ''),
+            sourcePage: Number(q.sourcePage) || 0,
+            done: !!q.done, wrong: !!q.wrong, wrongEver: !!q.wrongEver,
+            attempts: Number(q.attempts) || 0,
+            lastAnswer: String(q.lastAnswer || ''),
+            lastCorrect: !!q.lastCorrect, lastAt: Number(q.lastAt) || 0
+          });
+        })
+      });
+      return bank;
     });
   }
   if (raw.exBindGroups && typeof raw.exBindGroups === 'object') {
@@ -1382,6 +1432,17 @@ function coerceState(raw) {
       });
     }
     if (raw.ui.overviewOpen && typeof raw.ui.overviewOpen === 'object') s.ui.overviewOpen = raw.ui.overviewOpen;
+    if (raw.ui.shua && typeof raw.ui.shua === 'object') {
+      const sh = raw.ui.shua;
+      const fl = ['all', 'wrong', 'todo', 'done'].indexOf(String(sh.filter || '')) >= 0 ? String(sh.filter) : 'all';
+      s.ui.shua = {
+        bankId: String(sh.bankId || ''),
+        idx: Math.max(0, Math.round(Number(sh.idx) || 0)),
+        selected: Array.isArray(sh.selected) ? sh.selected.map(String).slice(0, 26) : [],
+        showAnswer: !!sh.showAnswer,
+        filter: fl
+      };
+    }
     if (raw.ui.exOpen && typeof raw.ui.exOpen === 'object') {
       ['bind', 'pdf'].forEach(function (k) { if (raw.ui.exOpen[k] !== undefined) s.ui.exOpen[k] = !!raw.ui.exOpen[k]; });
     }
@@ -1844,6 +1905,7 @@ function collectRecords() {
   state.wrong.forEach(function (w) { put('wrong', w.kind + ':' + w.qid, wrongData(w)); });
   (state.pdfs || []).forEach(function (p) { put('pdf', p.id, pdfData(p)); });
   (state.realPdfs || []).forEach(function (p) { put('realpdf', p.id, pdfData(p)); });
+  (state.shuabanks || []).forEach(function (b) { put('shuabank', b.id, shuaBankData(b)); });
   Object.keys(state.exBindings || {}).forEach(function (k) { put('exbind', k, state.exBindings[k]); });
   Object.keys(state.exBindGroups || {}).forEach(function (k) { put('exgroup', k, state.exBindGroups[k]); });
   (state.scores || []).forEach(function (s) { put('score', s.id, scoreData(s)); });
@@ -1971,6 +2033,13 @@ function applyRemote(records, m) {
       state.exBindGroups[r.id] = r.data || null;
       changed++;
     }
+    else if (r.kind === 'shuabank') {
+      state.shuabanks = state.shuabanks || [];
+      const idx = state.shuabanks.findIndex(function (x) { return x.id === r.id; });
+      const rec = Object.assign({ id: r.id }, r.data || {});
+      if (idx >= 0) state.shuabanks[idx] = rec; else state.shuabanks.push(rec);
+      changed++;
+    }
     else if (r.kind === 'score') {
       state.scores = state.scores || [];
       const idx = state.scores.findIndex(function (x) { return x.id === r.id; });
@@ -2039,6 +2108,12 @@ function collectOne(key) {
     if (!d) return null;
     return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
   }
+  if (kind === 'shuabank') {
+    const b = (state.shuabanks || []).find(function (x) { return x.id === id; });
+    if (!b) return null;
+    const d = shuaBankData(b);
+    return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
+  }
   if (kind === 'score') {
     const s = (state.scores || []).find(function (x) { return x.id === id; });
     if (!s) return null;
@@ -2058,6 +2133,7 @@ function removeLocal(kind, id) {
   else if (kind === 'realpdf') state.realPdfs = (state.realPdfs || []).filter(function (p) { return p.id !== id; });
   else if (kind === 'exbind') delete (state.exBindings || {})[id];
   else if (kind === 'exgroup') delete (state.exBindGroups || {})[id];
+  else if (kind === 'shuabank') state.shuabanks = (state.shuabanks || []).filter(function (b) { return b.id !== id; });
   else if (kind === 'pdfprog') delete (state.pdfProg || {})[id];
   else if (kind === 'score') state.scores = (state.scores || []).filter(function (s) { return s.id !== id; });
 }
@@ -3217,7 +3293,6 @@ function subjectQueues() {
 /* 按天切分：每天最多排 2 个科目，任务在该科内部严格按课程录入顺序推进。 */
 function scheduleRows(info) {
   info = info || planInfo();
-  const exMap = exerciseScheduleMap();
   const rows = [];
   if (!info.exam) return rows;
   const today = todayStr();
@@ -3278,7 +3353,7 @@ function scheduleRows(info) {
       date: d, target: target, actual: actual, status: status, isToday: isToday,
       minutes: estMinutes, subjects: subjects, singleSubjectDay: single,
       sameAsPrev: sameAsPrev, streak: sameAsPrev ? (prev.streak || 1) + 1 : (single ? 1 : 0),
-      left: diffDays(d, info.exam), tasks: all, rest: isRest, exPages: exMap[d] || []
+      left: diffDays(d, info.exam), tasks: all, rest: isRest
     });
   }
   /* 第二遍：连续段的每一天都标 singleStrict（含段尾那天，靠后一天反推） */
@@ -3402,6 +3477,303 @@ function upcomingReviews(days) {
 /* =========================================================
    渲染层
    ========================================================= */
+
+/* ---------- 刷了个题（ShuaLeGeTi）题库：导入 + 网页刷题 + 学习安排对照 ---------- */
+function shuaBankData(b) {
+  const bank = b || {};
+  return {
+    id: String(bank.id || ''), name: String(bank.name || '题库'),
+    sourceFileName: String(bank.sourceFileName || ''), subject: String(bank.subject || ''),
+    addedAt: Number(bank.addedAt) || 0,
+    questions: (Array.isArray(bank.questions) ? bank.questions : []).map(function (q) {
+      return {
+        id: String(q.id != null ? q.id : ''), chapter: String(q.chapter || ''),
+        type: String(q.type || 'SINGLE'), subtype: String(q.subtype || ''),
+        stem: String(q.stem || ''), sharedStem: String(q.sharedStem || ''),
+        sharedOptions: Array.isArray(q.sharedOptions) ? q.sharedOptions : [],
+        options: Array.isArray(q.options) ? q.options : [],
+        answer: String(q.answer == null ? '' : q.answer), analysis: String(q.analysis || ''),
+        sourcePage: Number(q.sourcePage) || 0,
+        done: !!q.done, wrong: !!q.wrong, wrongEver: !!q.wrongEver,
+        attempts: Number(q.attempts) || 0, lastAnswer: String(q.lastAnswer || ''),
+        lastCorrect: !!q.lastCorrect, lastAt: Number(q.lastAt) || 0
+      };
+    })
+  };
+}
+function shuaStripExt(name) { return String(name || '').replace(/\.[^.]+$/, ''); }
+function shuaNormAnswer(a) {
+  if (Array.isArray(a)) return a.map(function (x) { return String(x).trim().toUpperCase(); }).join('');
+  return String(a == null ? '' : a).trim().toUpperCase().replace(/[\s,，、;；]/g, '');
+}
+function shuaNormOptions(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr.map(function (o, i) {
+    if (o && typeof o === 'object') {
+      const key = o.key != null ? o.key : (o.label != null ? o.label : (o.value != null ? o.value : String.fromCharCode(65 + i)));
+      const text = o.text != null ? o.text : (o.content != null ? o.content : '');
+      return { key: String(key), text: String(text) };
+    }
+    return { key: String.fromCharCode(65 + i), text: String(o == null ? '' : o) };
+  });
+}
+function shuaIsMulti(q) {
+  if (!q) return false;
+  const t = String(q.type || '').toUpperCase();
+  if (t.indexOf('MULTI') >= 0 || /多选|不定项/.test(String(q.type || ''))) return true;
+  const a = shuaNormAnswer(q.answer);
+  return /^[A-H]{2,}$/.test(a);
+}
+function shuaNormText(s) {
+  return String(s || '').toLowerCase().replace(/\s+/g, '').replace(/[（）()【】\[\]·,，、.。:：\-—_]/g, '');
+}
+function shuaMatchCourse(q, c, b) {
+  if (!q || !c) return false;
+  const bs = b && b.subject && b.subject !== '未分类' ? b.subject : '';
+  if (bs && c.subject && bs !== c.subject) return false;
+  const qc = shuaNormText(q.chapter || '');
+  const cc = shuaNormText((c.chapter || '') + (c.section || ''));
+  const cc2 = shuaNormText(c.chapter || '');
+  if (!qc) return true;
+  if (!cc2) return false;
+  return qc === cc2 || cc2.indexOf(qc) >= 0 || qc.indexOf(cc2) >= 0 || (cc && (cc.indexOf(qc) >= 0 || qc.indexOf(cc) >= 0));
+}
+function shuaRecsForCourses(courseList) {
+  const out = [], seen = {};
+  (courseList || []).forEach(function (c) {
+    if (!c) return;
+    (state.shuabanks || []).forEach(function (b) {
+      if (!b || !Array.isArray(b.questions)) return;
+      const hit = b.questions.filter(function (q) { return shuaMatchCourse(q, c, b); });
+      if (!hit.length) return;
+      const key = b.id + '|' + shuaNormText(c.chapter || '') + '|' + b.subject;
+      if (seen[key]) return;
+      seen[key] = 1;
+      out.push({
+        bankId: b.id, bankName: b.name, subject: c.subject || b.subject || '未分类',
+        chapter: c.chapter || '', total: hit.length,
+        done: hit.filter(function (q) { return !!q.done; }).length,
+        questionIds: hit.map(function (q) { return q.id; })
+      });
+    });
+  });
+  return out;
+}
+function shuaForDay(date, orderedTasks) {
+  const courses = [], seenC = {};
+  (orderedTasks || []).forEach(function (t) {
+    const c = findCourse(t.id);
+    if (c && !seenC[c.id]) { seenC[c.id] = 1; courses.push(c); }
+  });
+  state.courses.forEach(function (c) {
+    if (!c || seenC[c.id]) return;
+    const hitDay = (c.done && c.doneAt === date) || (c.reviewLog || []).indexOf(date) >= 0;
+    if (hitDay) { seenC[c.id] = 1; courses.push(c); }
+  });
+  return shuaRecsForCourses(courses);
+}
+function shuaCurrentBank() {
+  const list = state.shuabanks || [];
+  if (!list.length) return null;
+  let b = list.find(function (x) { return x.id === (state.ui.shua && state.ui.shua.bankId); });
+  if (!b) { b = list[0]; if (state.ui && state.ui.shua) state.ui.shua.bankId = b.id; }
+  return b;
+}
+function shuaFilteredQuestions() {
+  const b = shuaCurrentBank();
+  if (!b) return [];
+  const list = b.questions || [];
+  const fl = state.ui.shua && state.ui.shua.filter && state.ui.shua.filter !== 'all' ? state.ui.shua.filter : 'all';
+  if (fl === 'wrong') return list.filter(function (q) { return !!q.wrong; });
+  if (fl === 'todo') return list.filter(function (q) { return !q.done; });
+  if (fl === 'done') return list.filter(function (q) { return !!q.done; });
+  return list;
+}
+function shuaCurrentQuestion() {
+  const list = shuaFilteredQuestions();
+  if (!list.length) return null;
+  let idx = Math.max(0, Math.min(list.length - 1, Number(state.ui.shua && state.ui.shua.idx) || 0));
+  if (state.ui && state.ui.shua) state.ui.shua.idx = idx;
+  return list[idx];
+}
+async function parseShuaQbkFile(buffer) {
+  const u8 = new Uint8Array(buffer);
+  const dv = new DataView(buffer);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('不是有效的 .qbk 压缩包');
+  const count = dv.getUint16(eocd + 10, true);
+  const cdOff = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder('utf-8');
+  let p = cdOff, chosen = null;
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true);
+    const comp = dv.getUint32(p + 20, true);
+    const nameLen = dv.getUint16(p + 28, true);
+    const extraLen = dv.getUint16(p + 30, true);
+    const cmtLen = dv.getUint16(p + 32, true);
+    const localOff = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.slice(p + 46, p + 46 + nameLen));
+    if (/(^|\/)bank\.json$/i.test(name)) { chosen = { method: method, comp: comp, localOff: localOff }; break; }
+    p += 46 + nameLen + extraLen + cmtLen;
+  }
+  if (!chosen) throw new Error('.qbk 中没有 bank.json');
+  const lnameLen = dv.getUint16(chosen.localOff + 26, true);
+  const lextraLen = dv.getUint16(chosen.localOff + 28, true);
+  const dataStart = chosen.localOff + 30 + lnameLen + lextraLen;
+  const raw = u8.slice(dataStart, dataStart + chosen.comp);
+  let jsonBuf;
+  if (chosen.method === 0) jsonBuf = raw;
+  else if (chosen.method === 8) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('浏览器不支持解压 .qbk，请改用 ShuaLeGeTi 导出的 .json');
+    const ds = new DecompressionStream('deflate-raw');
+    const stream = new Blob([raw]).stream().pipeThrough(ds);
+    jsonBuf = await new Response(stream).arrayBuffer();
+  } else throw new Error('不支持的压缩方式（method ' + chosen.method + '）');
+  return JSON.parse(new TextDecoder('utf-8').decode(jsonBuf));
+}
+function normalizeShuaBank(obj, fileName, subject) {
+  if (!obj || typeof obj !== 'object') throw new Error('题库格式为空');
+  if (Array.isArray(obj)) obj = { name: shuaStripExt(fileName), questions: obj };
+  if (obj.bank && obj.bank.questions && !obj.questions) obj = obj.bank;
+  if (!Array.isArray(obj.questions)) throw new Error('没有找到 questions 题目数组');
+  const fixedNames = (state.subjects || []).map(function (x) { return x.name; });
+  let subj = String(subject || '').trim();
+  if (fixedNames.indexOf(subj) < 0) subj = fixedNames[2] || fixedNames[0] || '刑法';
+  const questions = obj.questions.filter(function (q) { return q && typeof q === 'object'; }).map(function (q, i) {
+    const opts = shuaNormOptions(q.options);
+    const sOpts = shuaNormOptions(q.sharedOptions);
+    return Object.assign({}, q, {
+      id: String(q.id != null ? q.id : ('q' + i + '_' + Math.random().toString(36).slice(2, 7))),
+      chapter: String(q.chapter || ''),
+      type: String(q.type || 'SINGLE'), subtype: String(q.subtype || ''),
+      stem: String(q.stem || ''), sharedStem: String(q.sharedStem || ''),
+      sharedOptions: sOpts, options: opts,
+      answer: shuaNormAnswer(q.answer != null ? q.answer : (q.originalAnswer != null ? q.originalAnswer : '')),
+      analysis: String(q.analysis || ''),
+      sourcePage: Number(q.sourcePage) || 0,
+      done: false, wrong: false, wrongEver: false, attempts: 0, lastAnswer: '', lastCorrect: false, lastAt: 0
+    });
+  });
+  if (!questions.length) throw new Error('题库里没有题目');
+  return {
+    id: uid('shua'), name: String(obj.name || shuaStripExt(fileName) || '题库').slice(0, 80),
+    sourceFileName: String(fileName || ''), subject: subj, addedAt: Date.now(), questions: questions
+  };
+}
+async function handleShuaFiles(files, subject) {
+  const fs = Array.prototype.slice.call(files || []);
+  if (!fs.length) return;
+  let added = [];
+  for (let i = 0; i < fs.length; i++) {
+    const f = fs[i];
+    try {
+      let obj;
+      if (/\.qbk$/i.test(f.name)) obj = await parseShuaQbkFile(await f.arrayBuffer());
+      else obj = JSON.parse(await f.text());
+      const bank = normalizeShuaBank(obj, f.name, subject);
+      state.shuabanks = Array.isArray(state.shuabanks) ? state.shuabanks : [];
+      state.shuabanks.push(bank);
+      added.push(bank);
+    } catch (err) {
+      toast('导入失败：' + f.name + '（' + (err && err.message ? err.message : '格式不支持') + '）', 'err');
+    }
+  }
+  if (added.length) {
+    state.ui.shua.bankId = added[0].id;
+    state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+    save(true); render();
+    toast('已导入 ' + added.length + ' 个题库：' + added.map(function (b) { return b.name + '（' + b.questions.length + ' 题）'; }).join('、'), 'ok');
+  }
+}
+function submitShuaAnswer() {
+  const q = shuaCurrentQuestion();
+  if (!q) return;
+  const sel = Array.isArray(state.ui.shua.selected) ? state.ui.shua.selected.slice() : [];
+  if (!sel.length) { toast('请先选择答案', 'warn'); return; }
+  const user = shuaNormAnswer(sel.join(''));
+  const ok = user !== '' && user === shuaNormAnswer(q.answer);
+  q.attempts = (Number(q.attempts) || 0) + 1;
+  q.lastAnswer = user; q.lastCorrect = ok; q.lastAt = Date.now();
+  if (ok) { q.done = true; q.wrong = false; }
+  else { q.done = false; q.wrong = true; q.wrongEver = true; }
+  state.ui.shua.showAnswer = true;
+  state.ui.shua.selected = [];
+  save(true); render();
+  toast(ok ? '回答正确' : ('回答错误，正确答案：' + (q.answer || '—')), ok ? 'ok' : 'warn');
+}
+function viewShuaExercise() {
+  const banks = state.shuabanks || [];
+  const defSubj = (state.subjects && state.subjects[2] && state.subjects[2].name) || '刑法';
+  const head = '<div class="card"><div class="section-title"><h2>习题（刷了个题题库）</h2>' +
+      '<span class="badge">' + banks.length + ' 个题库</span><span class="spacer"></span>' +
+      '<label class="row small muted" style="gap:6px">导入科目<select id="shuaSubject" style="max-width:150px">' + subjectOptions(defSubj) + '</select></label>' +
+      '<label class="btn primary" style="cursor:pointer">导入题库（.json / .qbk）<input type="file" id="shuaFile" accept=".json,.qbk,application/json" multiple style="display:none"></label>' +
+    '</div>' +
+    '<p class="help">兼容开源的 ShuaLeGeTi（刷了个题）导出题库：JSON 题库文件或 .qbk 题库包。导入后可在这里刷题（选择答案、自动判分、看解析、错题本），并按「科目 + 章节」自动出现在「学习安排对照」的习题栏。</p>' +
+    (banks.length ? '<div class="shua-bar"><span class="small muted">当前题库：</span><select id="shuaBankSel">' + banks.map(function (b) {
+      return '<option value="' + esc(b.id) + '"' + (state.ui.shua.bankId === b.id ? ' selected' : '') + '>' + esc(b.name) + '（' + (b.questions || []).length + ' 题）</option>';
+    }).join('') + '</select><span class="small muted">题库归属科目</span><select id="shuaBankSubj" data-shua-subject="' + esc((shuaCurrentBank() || {}).id || '') + '">' + subjectOptions((shuaCurrentBank() || {}).subject || defSubj) + '</select>' +
+      '<button class="btn sm ghost" data-act="shua-reset">重置本库进度</button><button class="btn sm danger" data-act="shua-del">删除本库</button></div>' : '') +
+    '</div>';
+  if (!banks.length) {
+    return head + '<div class="card"><div class="empty"><span class="em">📚</span><h3>还没有导入题库</h3><p>从 ShuaLeGeTi 导出题库（.json 或 .qbk），在上方选择科目后点「导入题库」。</p></div></div>';
+  }
+  const b = shuaCurrentBank();
+  const all = b.questions || [];
+  const doneN = all.filter(function (q) { return !!q.done; }).length;
+  const wrongN = all.filter(function (q) { return !!q.wrong; }).length;
+  const list = shuaFilteredQuestions();
+  const q = shuaCurrentQuestion();
+  const fl = state.ui.shua.filter || 'all';
+  const stats = '<div class="card"><div class="shua-stats"><span class="badge">' + all.length + ' 题</span>' +
+    '<span class="badge green">已掌握 ' + doneN + '</span><span class="badge red">错题 ' + wrongN + '</span>' +
+    '<span class="small muted">正确率 ' + (all.length ? Math.round(doneN * 100 / all.length) : 0) + '%</span>' +
+    '<span class="spacer"></span><select data-shua-filter>' +
+      [['all', '全部'], ['todo', '未掌握'], ['done', '已掌握'], ['wrong', '错题本']].map(function (x) {
+        return '<option value="' + x[0] + '"' + (fl === x[0] ? ' selected' : '') + '>' + x[1] + '</option>';
+      }).join('') + '</select></div>' +
+    '<div class="bar thin"><i style="width:' + (all.length ? Math.round(doneN * 100 / all.length) : 0) + '%"></i></div>' +
+    '<div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm ghost" data-act="tab" data-tab="plan">看学习安排对照 →</button></div></div>';
+  if (!list.length) return head + stats + '<div class="card"><div class="empty"><p>当前筛选下没有题目。</p></div></div>';
+  const opts = (q.options && q.options.length ? q.options : (q.sharedOptions || []));
+  const sel = Array.isArray(state.ui.shua.selected) ? state.ui.shua.selected : [];
+  const optHtml = opts.map(function (o) {
+    const on = sel.indexOf(o.key) >= 0;
+    return '<button type="button" class="shua-opt' + (on ? ' on' : '') + '" data-act="shua-opt" data-key="' + esc(o.key) + '"><b>' + esc(o.key) + '.</b><span>' + esc(o.text) + '</span></button>';
+  }).join('');
+  const fb = (state.ui.shua.showAnswer || q.lastAt)
+    ? '<div class="shua-fb ' + (q.lastCorrect ? 'ok' : (q.lastAt ? 'bad' : 'info')) + '">' +
+        (q.lastAt ? ('上次作答：<b>' + esc(q.lastAnswer || '—') + '</b> · ' + (q.lastCorrect ? '正确' : '错误') + '<br>') : '') +
+        '正确答案：<b>' + esc(q.answer || '（无）') + '</b>' +
+        (q.analysis ? '<br>解析：' + esc(q.analysis) : '') +
+      '</div>' : '';
+  const body = '<div class="card"><div class="shua-qmeta">' +
+      '<span class="badge blue">' + esc(b.name) + '</span>' +
+      (q.chapter ? '<span class="chip">' + esc(q.chapter) + '</span>' : '') +
+      (q.type ? '<span class="badge">' + esc(q.type) + '</span>' : '') +
+      (q.sourcePage ? '<span class="small muted">P' + q.sourcePage + '</span>' : '') +
+      (q.done ? '<span class="badge green">已掌握</span>' : '') + (q.wrong ? '<span class="badge red">错题</span>' : '') +
+      '<span class="spacer"></span><span class="small muted">第 ' + ((Number(state.ui.shua.idx) || 0) + 1) + ' / ' + list.length + ' 题</span></div>' +
+    (q.sharedStem ? '<div class="shua-stem">' + esc(q.sharedStem) + '</div>' : '') +
+    '<div class="shua-stem">' + esc(q.stem || '') + '</div>' +
+    (opts.length ? '<div class="shua-options">' + optHtml + '</div>' : '<div class="small muted">本题无选项，请先查看答案。</div>') +
+    (shuaIsMulti(q) ? '<div class="small muted">多选题：可点选多个选项</div>' : '') +
+    fb +
+    '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">' +
+      '<button class="btn primary" data-act="shua-submit"' + (opts.length ? '' : ' disabled') + '>提交答案</button>' +
+      '<button class="btn ghost" data-act="shua-show">' + (state.ui.shua.showAnswer ? '隐藏答案' : '显示答案') + '</button>' +
+      '<button class="btn ghost" data-act="shua-wrong">' + (q.wrong ? '移出错题本' : '标记错题') + '</button>' +
+      '<span class="spacer"></span>' +
+      '<button class="btn ghost" data-act="shua-prev"' + ((Number(state.ui.shua.idx) || 0) <= 0 ? ' disabled' : '') + '>上一题</button>' +
+      '<button class="btn ghost" data-act="shua-next"' + ((Number(state.ui.shua.idx) || 0) >= list.length - 1 ? ' disabled' : '') + '>下一题</button>' +
+    '</div></div>';
+  return head + stats + body;
+}
+
 function renderNav() {
   const nav = document.getElementById('nav');
   if (!nav) return;
@@ -3426,6 +3798,7 @@ function refreshPointsChip() {
 }
 let pendingRenderWhileEditing = false;
 function render(force) {
+  if (!TAB_LABEL[tabNow()]) state.ui.tab = 'overview';
   /* 学习轮次/手动页码输入框正在编辑时先不重绘，避免同步/轮询把刚输入的值刷掉 */
   const ae = document.activeElement;
   if (!force && ae && ae.closest && (ae.closest('form[data-form="rounds"]') || ae.closest('form[data-form="subjects"]'))) { pendingRenderWhileEditing = true; return; }
@@ -3441,20 +3814,13 @@ function render(force) {
   let html = '';
   switch (tabNow()) {
     case 'courses': html = viewCourses(); break;
-    case 'exercise': html = viewExercise(); break;
+    case 'exercise': html = viewShuaExercise(); break;
     case 'real': html = viewBank('real'); break;
     case 'plan': html = viewPlan(); break;
     case 'review': html = viewReview(); break;
     default: html = viewOverview();
   }
   v.innerHTML = html;
-  const exPdfInput = document.getElementById('exPdfFile');
-  if (exPdfInput) {
-    exPdfInput.addEventListener('change', function () {
-      const fs = Array.prototype.slice.call(exPdfInput.files || []);
-      if (fs.length) handleExercisePdfFiles(fs);
-    });
-  }
   const realPdfInput = document.getElementById('realPdfFile');
   if (realPdfInput) {
     realPdfInput.addEventListener('change', function () {
@@ -3463,6 +3829,15 @@ function render(force) {
     });
   }
   if (document.getElementById('scoreChart')) drawScoreChart();
+  const shuaInput = document.getElementById('shuaFile');
+  if (shuaInput) {
+    shuaInput.addEventListener('change', function () {
+      const fs = Array.prototype.slice.call(shuaInput.files || []);
+      const subjSel = document.getElementById('shuaSubject');
+      if (fs.length) handleShuaFiles(fs, subjSel ? subjSel.value : '');
+      shuaInput.value = '';
+    });
+  }
 }
 
 /* ---------- 总览 ---------- */
@@ -3598,7 +3973,6 @@ function studyMapModel() {
   const rows = scheduleRows(planInfo());
   const byDate = {};
   rows.forEach(function (r) { byDate[r.date] = r; });
-  const exMap = exerciseScheduleMap();
   const reMap = realScheduleMap();
   const exam = state.plan.examDate || '';
   const days = [];
@@ -3655,18 +4029,6 @@ function studyMapModel() {
     const remarkHtml = remarkList.length
       ? remarkList.map(function (x) { return '<span class="badge">' + esc(x) + '</span>'; }).join(' ')
       : '<span class="muted">—</span>';
-    const exList = exMap[d] || [];
-    const exHtml = exList.map(function (x) {
-      const bLabel = x.basis === '手动页码' ? ' <span class="badge green">手动页码</span>'
-        : (x.basis === '手动绑定' ? ' <span class="badge green">手动绑定</span>' : '');
-      const shareLabel = x.shared ? ' <span class="badge teal" title="共享页码组：多个课程节共用此段页码">共享 ' + (x.sharedCount || 0) + ' 节</span>' : '';
-      return '《' + esc(x.name || '习题册') + '》 ' + esc((x.chapter || '') + (x.section ? ' · ' + x.section : '')) + ' 第 ' + x.from + '–' + x.to + ' 页' + bLabel + shareLabel;
-    }).join('<br>') || '<span class="muted">—</span>';
-    const exTexts = exList.map(function (x) {
-      return '《' + (x.name || '习题册') + '》 ' + ((x.chapter || '') + (x.section ? ' · ' + x.section : '')).trim() + ' 第 ' + x.from + '–' + x.to + ' 页' +
-        (x.basis === '手动页码' ? '（手动页码）' : (x.basis === '手动绑定' ? '（手动绑定）' : '')) +
-        (x.shared ? '（共享 ' + (x.sharedCount || 0) + ' 节）' : '');
-    });
     const reLines = [], reTexts = [];
     const todayReals = realTasksForDate(d, reMap);
     const seenR = {};
@@ -3710,13 +4072,22 @@ function studyMapModel() {
     }
     realHtml = reLines.length ? reLines.join('<br>') : '<span class="muted">—</span>';
     realText = reTexts.length ? reTexts.join('；') : '—';
+    const shuaList = shuaForDay(d, orderedTasks);
+    const exLines = [], exTexts = [];
+    shuaList.forEach(function (x) {
+      exLines.push('<span class="badge teal">' + esc(x.bankName) + '</span> ' + esc(x.chapter || '') +
+        ' 共 ' + x.total + ' 题（已做 ' + x.done + '/' + x.total + '）');
+      exTexts.push(x.bankName + ' ' + (x.chapter || '') + ' 共 ' + x.total + ' 题（已做 ' + x.done + '/' + x.total + '）');
+    });
+    const exHtml = exLines.length ? exLines.join('<br>') : '<span class="muted">—</span>';
+    const exText = exTexts.length ? exTexts.join('；') : '—';
     return {
       date: d, isExamDay: isExamDay, isToday: isToday,
       courseHtml: courseLines.join('<br>'), courseText: courseTexts.join('；') || (isExamDay ? '考试日（不安排新任务）' : '—'),
       remarkHtml: remarkHtml, remarkText: remarkList.join('、') || '—',
-      exHtml: exHtml, exText: exTexts.join('；') || '—',
+      exHtml: exHtml, exText: exText,
       realHtml: realHtml, realText: realText,
-      hasContent: orderedTasks.length > 0 || exList.length > 0 || todayReals.length > 0 || remarkList.length > 0 || corrList.length > 0
+      hasContent: orderedTasks.length > 0 || todayReals.length > 0 || remarkList.length > 0 || corrList.length > 0 || shuaList.length > 0
     };
   });
   return { today: today, exam: exam, days: days, rows: outRows, rangeNote: rangeNote, inclusiveExam: inclusiveExam, any: outRows.some(function (r) { return r.hasContent; }) };
@@ -3729,8 +4100,8 @@ function buildStudyMapExcelXml(model) {
   const add = function (cells) {
     rowXml.push('<Row>' + cells.map(function (c) { return '<Cell><Data ss:Type="String">' + studyMapXmlEsc(c) + '</Data></Cell>'; }).join('') + '</Row>');
   };
-  add(['日期', '课程', '备注', '习题（PDF 页码）', '真题']);
-  model.rows.forEach(function (r) { add([r.date, r.courseText, r.remarkText, r.exText, r.realText]); });
+  add(['日期', '课程', '备注', '习题', '真题']);
+  model.rows.forEach(function (r) { add([r.date, r.courseText, r.remarkText, r.exText || '—', r.realText]); });
   return '<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n' +
     '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
     '<Worksheet ss:Name="学习安排对照"><Table>' + rowXml.join('') + '</Table></Worksheet></Workbook>';
@@ -3758,9 +4129,9 @@ function studyMapCard() {
   return '<div class="card study-map-card"><div class="section-title"><h2>学习安排对照</h2><span class="spacer"></span>' +
       '<span class="small muted">' + esc(model.rangeNote) + ' · 时间 → 课程 / 习题 / 真题</span>' +
       '<button type="button" class="btn sm ghost" data-act="study-map-export">导出 Excel</button></div>' +
-    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>日期</th><th>课程</th><th>备注</th><th>习题（PDF 页码）</th><th>真题</th></tr></thead><tbody>' +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>日期</th><th>课程</th><th>备注</th><th>习题</th><th>真题</th></tr></thead><tbody>' +
       body + '</tbody></table></div>' +
-    '<p class="help" style="margin-top:8px">备注栏显示完成的学习轮次（如「刑法第一轮」）；某门课程第一轮完成后会加入对应的待复习真题；章节学习轮次可在「课程」页每章右侧设置（留空沿用科目/默认轮次）；习题优先级：手动页码/手动指定 → 目录匹配 → 按章序估算。</p></div>';
+    '<p class="help" style="margin-top:8px">备注栏显示完成的学习轮次（如「刑法第一轮」）；某门课程第一轮完成后会加入对应的待复习真题；习题栏按「刷了个题」题库的科目+章节自动匹配当天课程；章节学习轮次可在「课程」页每章右侧设置（留空沿用科目/默认轮次）。</p></div>';
 }
 
 function viewOverview() {
@@ -3768,8 +4139,8 @@ function viewOverview() {
   const plan = planInfo();
   const due = dueReviews();
   const rec = recommendToday();
-  const exInfo = exercisePlanInfo();
   const todayReals = realTasksForDate(todayStr());
+  const todayShua = shuaForDay(todayStr());
   const subs = subjectStats();
   const op = Math.round(st.overall * 100);
   const today = todayStr();
@@ -3812,14 +4183,15 @@ function viewOverview() {
       '<div class="grid cols-3">' +
         '<div class="stat"><span class="k">任务（已完成 / 今日计划）</span><span class="v">' + todayDone + ' / ' + Math.max(plan.quota || 0, todayDone) + ' 项</span>' +
           '<span class="s">' + (plan.exam ? '学习 + 复习，按剩余天数均摊' : '设置考试日期后自动生成') + '</span></div>' +
+        '<div class="stat"><span class="k">今日习题</span><span class="v">' + todayShua.length + ' 组</span>' +
+          '<span class="s">来自「刷了个题」题库</span></div>' +
         '<div class="stat"><span class="k">推荐真题</span><span class="v">' + rec.re + ' 道</span>' +
           '<span class="s">按已学完章节匹配</span></div>' +
-        '<div class="stat"><span class="k">今日习题</span><span class="v">' + exInfo.needToday + ' 页</span>' +
-          '<span class="s">' + esc(exInfo.daySource) + '</span></div>' +
       '</div>' +
-      (exInfo.allRecs && exInfo.allRecs.length
-        ? '<div class="warnbox" style="margin-top:12px">' + exInfo.allRecs.map(function (r) {
-            return '<div style="margin:2px 0">' + exerciseReminderHtml(r) + '</div>';
+      (todayShua.length
+        ? '<div class="warnbox" style="margin-top:12px"><b>今日习题任务</b>：' + todayShua.map(function (x) {
+            return '<span style="margin:2px 6px 2px 0"><span class="badge teal">' + esc(x.bankName) + '</span> ' +
+              esc(x.subject || '') + ' ' + esc(x.chapter || '') + ' · ' + x.total + ' 题（已做 ' + x.done + '/' + x.total + '）</span>';
           }).join('') + '</div>'
         : '') +
       (todayReals.length
@@ -4304,7 +4676,7 @@ function openBulkRenameModal(level, preset) {
       '<label class="field">要改名的科目<select name="from" id="brFrom">' +
         subs.map(s => '<option value="' + esc(s) + '"' + (s === cur ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select></label>' +
       '<label class="field">新的科目名称<input type="text" name="to" id="brTo" placeholder="例如：刑法总则" maxlength="24"></label>' +
-      '<p class="help">会同时更新：该科目下的课程、习题库/真题库里的题目、课表与轮次统计（都按名称引用，改完即同步）。</p>' +
+      '<p class="help">会同时更新：该科目下的课程、真题库里的题目、课表与轮次统计（都按名称引用，改完即同步）。</p>' +
       '<div class="modal-foot" style="margin:0 -18px -16px;background:none"><button type="button" class="btn ghost" data-act="close">取消</button>' +
         '<button type="submit" class="btn primary">保存改名</button></div>' +
     '</form>';
@@ -4321,7 +4693,7 @@ function openBulkRenameModal(level, preset) {
       '<label class="field">要改名的章<select name="from" id="brChapter">' +
         chs0.map(s => '<option value="' + esc(s) + '"' + (s === chCur ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select></label>' +
       '<label class="field">新的章名称<input type="text" name="to" id="brTo" placeholder="例如：第二章 犯罪构成" maxlength="40"></label>' +
-      '<p class="help">会同时更新：该章下的课程、习题库/真题库里的题目、课表与轮次统计。</p>' +
+      '<p class="help">会同时更新：该章下的课程、真题库里的题目、课表与轮次统计。</p>' +
       '<div class="modal-foot" style="margin:0 -18px -16px;background:none"><button type="button" class="btn ghost" data-act="close">取消</button>' +
         '<button type="submit" class="btn primary">保存改名</button></div>' +
     '</form>';
@@ -4577,11 +4949,14 @@ function realTasksForDate(date, reMap) {
 function todayTasksFor(date) {
   const rows = scheduleRows(planInfo());
   const row = rows.filter(function (r) { return r.date === date; })[0] || { tasks: [] };
-  const exMap = exerciseScheduleMap();
+  const ordered = groupDisplayTasksBySubject(row.tasks || [], function (t) {
+    const c = findCourse(t.id);
+    return (c && c.subject) || t.subject || '未分类';
+  });
   return {
     date: date,
     courses: (row.tasks || []).slice(),
-    exercises: (exMap[date] || []).slice(),
+    exercises: shuaForDay(date, ordered),
     reals: realTasksForDate(date)
   };
 }
@@ -4930,6 +5305,7 @@ function exerciseReminderHtml(r, compact) {
     '<span class="badge ' + cls + '">' + esc(st.label) + '</span>' + basis + '</span>';
 }
 function syncExerciseReminders(list) {
+  return;
   if (!state.pdfProg) state.pdfProg = {};
   const recs = dedupeExerciseRecs(list || pdfRecommendations());
   const live = {};
@@ -5702,6 +6078,13 @@ function dayCards(rows) {
       '</label>';
     }).join('') : '<p class="help" style="margin:6px 0">这一天没有安排任务。</p>';
     const reMapDay = realScheduleMap();
+    const dayShua = shuaForDay(r.date, orderedDayTasks);
+    const shuaLine = dayShua.length
+      ? '<div class="day-ex"><span class="badge teal">习题</span>' + dayShua.map(function (x) {
+          return '<span class="ex-tag"><span class="badge">' + esc(x.bankName) + '</span> ' + esc(x.subject || '') + ' ' +
+            esc(x.chapter || '') + ' 共 ' + x.total + ' 题（已做 ' + x.done + '/' + x.total + '）</span>';
+        }).join('') + '<button class="btn sm ghost" data-act="tab" data-tab="exercise">去刷题 →</button></div>'
+      : '';
     const dayReals = realTasksForDate(r.date, reMapDay);
     const realLine = dayReals.length
       ? '<div class="day-real">' + dayReals.map(function (x) {
@@ -5710,18 +6093,6 @@ function dayCards(rows) {
             : (x.round ? ' <span class="small muted">第 ' + x.round + ' 次</span>' : '');
           return '<span class="ex-tag"><span class="badge violet">真题</span> <b>' + esc(x.subject || '') + '</b> ' +
             esc(x.name || '真题') + rlabel + '</span>';
-        }).join('') + '</div>'
-      : '';
-    const exLine = (r.exPages && r.exPages.length)
-      ? '<div class="day-ex">' + r.exPages.map(function (x) {
-          const st = x.status || 'todo';
-          const stCls = st === 'done' ? 'green' : (st === 'doing' ? 'amber' : '');
-          const eff = x.fullFrom || x.from, effTo = x.fullTo || x.to;
-          const bTxt = x.basis === '手动页码' ? '手动页码' : (x.noDir ? '无目录·按章序估算' : (x.basis && x.basis !== '章节匹配' ? '目录未匹配·按章序估算' : ''));
-          return '<span class="ex-tag"><span class="badge teal">习题</span> 已完成课程 <b>' + esc(x.chapter + (x.section ? ' · ' + x.section : '')) + '</b> → 对应习题《<b>' + esc(x.name || '习题册') + '</b>》<b>第 ' + eff + '–' + effTo +
-            ' 页</b> <span class="badge ' + stCls + '">' + esc(x.statusLabel || '未开始') + '</span>' +
-            ((x.from !== eff || x.to !== effTo) ? ' <span class="small muted">今日 ' + x.from + '–' + x.to + ' 页</span>' : '') +
-            (bTxt ? ' <span class="badge amber">' + esc(bTxt) + '</span>' : '') + '</span>';
         }).join('') + '</div>'
       : '';
     const finished = groupDisplayTasksBySubject(completedCoursesOn(r.date), function (x) { return x.subject || '未分类'; });
@@ -5752,7 +6123,7 @@ function dayCards(rows) {
         (r.left >= 0 ? '<span class="small muted">距考试 ' + r.left + ' 天</span>' : '') +
         st +
       '</summary>' +
-      '<div class="day-body">' + body + exLine + realLine + finishedLine +
+      '<div class="day-body">' + body + shuaLine + realLine + finishedLine +
         '<div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap">' +
           '<button class="btn sm ghost" data-act="rest-day-toggle" data-date="' + r.date + '">' +
             (state.restDays[r.date] ? '取消休息日' : '设为休息日') + '</button>' +
@@ -6148,6 +6519,78 @@ document.addEventListener('click', function (e) {
     case 'study-map-export':
       exportStudyMapExcel();
       break;
+    case 'shua-bank': {
+      state.ui.shua.bankId = el.dataset.id || '';
+      state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+      save(); render();
+      break;
+    }
+    case 'shua-opt': {
+      const b = shuaCurrentBank();
+      if (!b) break;
+      const q = shuaCurrentQuestion();
+      if (!q) break;
+      const key = el.dataset.key || '';
+      const multi = shuaIsMulti(q);
+      let sel = Array.isArray(state.ui.shua.selected) ? state.ui.shua.selected.slice() : [];
+      if (multi) {
+        if (sel.indexOf(key) >= 0) sel = sel.filter(function (x) { return x !== key; });
+        else sel.push(key);
+        sel.sort();
+      } else sel = [key];
+      state.ui.shua.selected = sel;
+      render();
+      break;
+    }
+    case 'shua-submit':
+      submitShuaAnswer();
+      break;
+    case 'shua-show':
+      state.ui.shua.showAnswer = !state.ui.shua.showAnswer;
+      render();
+      break;
+    case 'shua-prev': {
+      const list = shuaFilteredQuestions();
+      state.ui.shua.idx = Math.max(0, Math.min(list.length - 1, (Number(state.ui.shua.idx) || 0) - 1));
+      state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+      save(); render();
+      break;
+    }
+    case 'shua-next': {
+      const list = shuaFilteredQuestions();
+      state.ui.shua.idx = Math.max(0, Math.min(list.length - 1, (Number(state.ui.shua.idx) || 0) + 1));
+      state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+      save(); render();
+      break;
+    }
+    case 'shua-wrong': {
+      const q = shuaCurrentQuestion();
+      if (!q) break;
+      q.wrong = !q.wrong;
+      if (q.wrong) q.wrongEver = true;
+      save(true); render();
+      toast(q.wrong ? '已加入错题本' : '已移出错题本', q.wrong ? 'warn' : 'ok');
+      break;
+    }
+    case 'shua-reset': {
+      const b = shuaCurrentBank();
+      if (!b) break;
+      if (!window.confirm('重置「' + b.name + '」的所有做题进度？')) break;
+      (b.questions || []).forEach(function (q) { q.done = false; q.wrong = false; q.wrongEver = false; q.attempts = 0; q.lastAnswer = ''; q.lastCorrect = false; q.lastAt = 0; });
+      state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+      save(true); render(); toast('已重置题库进度', 'ok');
+      break;
+    }
+    case 'shua-del': {
+      const b = shuaCurrentBank();
+      if (!b) break;
+      if (!window.confirm('删除题库「' + b.name + '」？')) break;
+      state.shuabanks = (state.shuabanks || []).filter(function (x) { return x.id !== b.id; });
+      state.ui.shua.bankId = (state.shuabanks[0] && state.shuabanks[0].id) || '';
+      state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+      save(true); render(); toast('已删除题库', 'ok');
+      break;
+    }
     case 'ex-legacy-toggle': {
       if (!state.ui) state.ui = {};
       if (!state.ui.exOpen) state.ui.exOpen = {};
@@ -6774,6 +7217,26 @@ document.addEventListener('input', function (e) {
   if (f) f.displayName = String(box.value || '').trim().slice(0, 60);
 });
 document.addEventListener('change', function (e) {
+  const sf = e.target.closest ? e.target.closest('[data-shua-filter]') : null;
+  if (sf) {
+    const fl = ['all', 'wrong', 'todo', 'done'].indexOf(String(sf.value || '')) >= 0 ? String(sf.value) : 'all';
+    state.ui.shua.filter = fl; state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+    save(); render();
+    return;
+  }
+  const sbBank = e.target.closest ? e.target.closest('#shuaBankSel') : null;
+  if (sbBank) {
+    state.ui.shua.bankId = sbBank.value || '';
+    state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+    save(); render();
+    return;
+  }
+  const sb = e.target.closest ? e.target.closest('[data-shua-subject]') : null;
+  if (sb) {
+    const b = (state.shuabanks || []).find(function (x) { return x.id === sb.dataset.shuaSubject; });
+    if (b) { b.subject = sb.value || '刑法'; save(true); render(); toast('题库已归到「' + b.subject + '」', 'ok'); }
+    return;
+  }
   const el = e.target.closest ? e.target.closest('[data-filter]') : null;
   if (!el) return;
   onFilterChange(el);
