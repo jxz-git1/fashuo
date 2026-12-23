@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -746,6 +746,20 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 .shua-fb.bad{background:var(--red-soft,#fdecec);color:#a13b3b}
 .shua-fb.info{background:var(--card2,#f4f6fb);color:var(--ink2)}
 .shua-qmeta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px}
+.shua-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0}
+.shua-metric{border:1px solid var(--line2);border-radius:12px;padding:8px 10px;background:var(--card2,#f7f9fc);min-width:0}
+.shua-metric b{display:block;font-size:18px;line-height:1.25}
+.shua-metric span{display:block;font-size:11.5px;color:var(--muted)}
+.shua-heat{display:flex;gap:3px;margin:6px 0 4px;overflow-x:auto;padding-bottom:2px}
+.shua-heat-week{display:flex;flex-direction:column;gap:3px}
+.shua-heat-cell{width:12px;height:12px;border-radius:3px;background:var(--line2)}
+.shua-bank-row{display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px dashed var(--line2);font-size:13px}
+.shua-bank-row:last-child{border-bottom:0}
+.shua-wb-item{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-bottom:1px dashed var(--line2)}
+.shua-wb-item:last-child{border-bottom:0}
+.shua-wb-item .shua-wb-main{flex:1;min-width:0}
+.shua-wb-stem{font-size:13px;line-height:1.55;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+@media (max-width:640px){.shua-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 </head>
 <body>
@@ -786,7 +800,7 @@ html[data-theme="warm"] .hero::after{background:radial-gradient(circle,#f7ecd8 0
 /* =========================================================
    数据层：本地存储 / 状态 / 纯计算
    ========================================================= */
-const APP_BUILD = '2026-12-23-a';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
+const APP_BUILD = '2026-12-23-b';   /* 构建标记：设置弹窗底部显示，用来确认线上是否已更新 */
 const STORE_KEY = 'fashuo.workbench.v1';
 /* 法硕（非法本）五科在前；后面是公共课/其它，便于把网盘里的英语课、政治课也归好类。
    （待补充：其它非法硕科目名称清单 —— 目前按需加「英语」「政治」两个） */
@@ -1131,6 +1145,7 @@ function defaultState() {
     courses: [],
     questions: { exercise: [], real: [] },
     shuabanks: [],
+    shuaLearning: { schema: '', exportedAt: '', exportedAtText: '', importedAt: 0, attempts: [], wrongBook: [], favorites: [], kills: [], studyDurations: [], pomodoroSessions: [] },
     scores: [],
     wrong: [],
     pdfs: [],
@@ -1268,6 +1283,8 @@ function coerceState(raw) {
         sourceFileName: String(b.sourceFileName || ''),
         subject: String(b.subject || '刑法'),
         addedAt: Number(b.addedAt) || 0,
+        shuaId: String(b.shuaId || ''),
+        sha256: String(b.sha256 || b.bankSha256 || ''),
         questions: (Array.isArray(b.questions) ? b.questions : []).filter(Boolean).map(function (q, qi) {
           return Object.assign({}, q, {
             id: String(q.id != null ? q.id : ('q' + qi + '_' + b.id)),
@@ -1284,12 +1301,20 @@ function coerceState(raw) {
             done: !!q.done, wrong: !!q.wrong, wrongEver: !!q.wrongEver,
             attempts: Number(q.attempts) || 0,
             lastAnswer: String(q.lastAnswer || ''),
-            lastCorrect: !!q.lastCorrect, lastAt: Number(q.lastAt) || 0
+            lastCorrect: !!q.lastCorrect, lastAt: Number(q.lastAt) || 0,
+            wrongCount: Math.max(0, Number(q.wrongCount) || 0),
+            mastered: !!q.mastered, flagged: !!q.flagged, rebrushFailed: !!q.rebrushFailed,
+            lastWrongAt: Number(q.lastWrongAt) || 0,
+            favorite: !!q.favorite, favoriteAt: Number(q.favoriteAt) || 0,
+            killed: !!q.killed, killedAt: Number(q.killedAt) || 0
           });
         })
       });
       return bank;
     });
+  }
+  if (raw.shuaLearning && typeof raw.shuaLearning === 'object') {
+    s.shuaLearning = shuaCoerceLearning(raw.shuaLearning);
   }
   if (raw.exBindGroups && typeof raw.exBindGroups === 'object') {
     Object.keys(raw.exBindGroups).forEach(function (k) {
@@ -1434,7 +1459,7 @@ function coerceState(raw) {
     if (raw.ui.overviewOpen && typeof raw.ui.overviewOpen === 'object') s.ui.overviewOpen = raw.ui.overviewOpen;
     if (raw.ui.shua && typeof raw.ui.shua === 'object') {
       const sh = raw.ui.shua;
-      const fl = ['all', 'wrong', 'todo', 'done'].indexOf(String(sh.filter || '')) >= 0 ? String(sh.filter) : 'all';
+      const fl = ['all', 'wrong', 'todo', 'done', 'flagged', 'favorite', 'killed'].indexOf(String(sh.filter || '')) >= 0 ? String(sh.filter) : 'all';
       s.ui.shua = {
         bankId: String(sh.bankId || ''),
         idx: Math.max(0, Math.round(Number(sh.idx) || 0)),
@@ -1906,6 +1931,7 @@ function collectRecords() {
   (state.pdfs || []).forEach(function (p) { put('pdf', p.id, pdfData(p)); });
   (state.realPdfs || []).forEach(function (p) { put('realpdf', p.id, pdfData(p)); });
   (state.shuabanks || []).forEach(function (b) { put('shuabank', b.id, shuaBankData(b)); });
+  put('shualearning', 'main', shuaLearningData());
   Object.keys(state.exBindings || {}).forEach(function (k) { put('exbind', k, state.exBindings[k]); });
   Object.keys(state.exBindGroups || {}).forEach(function (k) { put('exgroup', k, state.exBindGroups[k]); });
   (state.scores || []).forEach(function (s) { put('score', s.id, scoreData(s)); });
@@ -2040,6 +2066,10 @@ function applyRemote(records, m) {
       if (idx >= 0) state.shuabanks[idx] = rec; else state.shuabanks.push(rec);
       changed++;
     }
+    else if (r.kind === 'shualearning') {
+      state.shuaLearning = shuaCoerceLearning(r.data || {});
+      changed++;
+    }
     else if (r.kind === 'score') {
       state.scores = state.scores || [];
       const idx = state.scores.findIndex(function (x) { return x.id === r.id; });
@@ -2114,6 +2144,10 @@ function collectOne(key) {
     const d = shuaBankData(b);
     return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
   }
+  if (kind === 'shualearning') {
+    const d = shuaLearningData();
+    return { data: d, sig: kind + '|' + id + '|' + JSON.stringify(d) };
+  }
   if (kind === 'score') {
     const s = (state.scores || []).find(function (x) { return x.id === id; });
     if (!s) return null;
@@ -2134,6 +2168,7 @@ function removeLocal(kind, id) {
   else if (kind === 'exbind') delete (state.exBindings || {})[id];
   else if (kind === 'exgroup') delete (state.exBindGroups || {})[id];
   else if (kind === 'shuabank') state.shuabanks = (state.shuabanks || []).filter(function (b) { return b.id !== id; });
+  else if (kind === 'shualearning') state.shuaLearning = shuaDefaultLearning();
   else if (kind === 'pdfprog') delete (state.pdfProg || {})[id];
   else if (kind === 'score') state.scores = (state.scores || []).filter(function (s) { return s.id !== id; });
 }
@@ -3478,13 +3513,383 @@ function upcomingReviews(days) {
    渲染层
    ========================================================= */
 
-/* ---------- 刷了个题（ShuaLeGeTi）题库：导入 + 网页刷题 + 学习安排对照 ---------- */
+/* ---------- 刷了个题（ShuaLeGeTi）题库 + 错题本/学习统计：导入 + 网页刷题 + 学习安排对照 ---------- */
+function shuaDefaultSubject() {
+  return (state.subjects && state.subjects[2] && state.subjects[2].name) || '刑法';
+}
+function shuaDefaultLearning() {
+  return { schema: '', exportedAt: '', exportedAtText: '', importedAt: 0, attempts: [], wrongBook: [], favorites: [], kills: [], studyDurations: [], pomodoroSessions: [] };
+}
+function shuaHashStr(s) {
+  let h = 5381;
+  s = String(s || '');
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+function shuaNum(v, d) { const n = Number(v); return isFinite(n) ? n : (d || 0); }
+function shuaNormAttempt(r) {
+  r = r && typeof r === 'object' ? r : {};
+  return {
+    questionId: String(r.questionId != null ? r.questionId : ''),
+    bankId: String(r.bankId != null ? r.bankId : ''),
+    bankSha256: String(r.bankSha256 || ''),
+    bankName: String(r.bankName || ''),
+    stem: String(r.stem || '').slice(0, 20000),
+    mode: String(r.mode || ''),
+    userAnswer: String(r.userAnswer != null ? r.userAnswer : ''),
+    correct: !!r.correct,
+    correctKnown: r.correctKnown !== false,
+    selfRated: r.selfRated == null ? '' : String(r.selfRated),
+    runId: String(r.runId || ''),
+    durationMs: Math.max(0, shuaNum(r.durationMs, 0)),
+    answeredAt: shuaNum(r.answeredAt, 0)
+  };
+}
+function shuaNormWrongBook(r) {
+  r = r && typeof r === 'object' ? r : {};
+  return {
+    questionId: String(r.questionId != null ? r.questionId : ''),
+    bankId: String(r.bankId != null ? r.bankId : ''),
+    bankSha256: String(r.bankSha256 || ''),
+    bankName: String(r.bankName || ''),
+    stem: String(r.stem || '').slice(0, 20000),
+    wrongCount: Math.max(0, Math.round(shuaNum(r.wrongCount, 0))),
+    mastered: !!r.mastered,
+    flagged: !!r.flagged,
+    rebrushFailed: !!r.rebrushFailed,
+    lastWrongAt: shuaNum(r.lastWrongAt, 0)
+  };
+}
+function shuaNormFavorite(r) {
+  r = r && typeof r === 'object' ? r : {};
+  return {
+    questionId: String(r.questionId != null ? r.questionId : ''),
+    bankId: String(r.bankId != null ? r.bankId : ''),
+    bankSha256: String(r.bankSha256 || ''),
+    bankName: String(r.bankName || ''),
+    stem: String(r.stem || '').slice(0, 20000),
+    createdAt: shuaNum(r.createdAt, 0)
+  };
+}
+function shuaNormKill(r) {
+  const x = shuaNormFavorite(r);
+  return {
+    questionId: x.questionId, bankId: x.bankId, bankSha256: x.bankSha256, bankName: x.bankName, stem: x.stem,
+    killedAt: shuaNum(r && r.killedAt, 0)
+  };
+}
+function shuaNormDuration(r) {
+  r = r && typeof r === 'object' ? r : {};
+  const key = String(r.dayKey || '');
+  return {
+    dayKey: /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : '',
+    durationMs: Math.max(0, shuaNum(r.durationMs, 0)),
+    updatedAt: shuaNum(r.updatedAt, 0)
+  };
+}
+function shuaNormPomodoro(r) {
+  r = r && typeof r === 'object' ? r : {};
+  const key = String(r.dayKey || '');
+  return {
+    dayKey: /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : '',
+    startedAt: shuaNum(r.startedAt, 0),
+    endedAt: shuaNum(r.endedAt, 0),
+    focusMinutes: Math.max(0, shuaNum(r.focusMinutes, 0)),
+    plannedMinutes: Math.max(0, shuaNum(r.plannedMinutes, 0)),
+    completed: !!r.completed,
+    enhancedMode: !!r.enhancedMode
+  };
+}
+function shuaAttemptKey(a) { return [a.questionId, a.bankId, a.answeredAt, a.mode, a.userAnswer].join('|'); }
+function shuaWrongKey(r) { return String(r.bankId || '') + '|' + String(r.questionId || ''); }
+function shuaFavoriteKey(r) { return String(r.bankId || '') + '|' + String(r.questionId || ''); }
+function shuaDurationKey(r) { return String(r.dayKey || ''); }
+function shuaPomodoroKey(r) { return [r.dayKey, r.startedAt, r.endedAt, r.focusMinutes].join('|'); }
+function shuaCoerceLearning(raw) {
+  const out = shuaDefaultLearning();
+  if (!raw || typeof raw !== 'object') return out;
+  out.schema = String(raw.schema || '');
+  out.exportedAt = String(raw.exportedAt || '');
+  out.exportedAtText = String(raw.exportedAtText || '');
+  out.importedAt = shuaNum(raw.importedAt, 0);
+  const seen = {};
+  out.attempts = (Array.isArray(raw.attempts) ? raw.attempts : []).filter(function (x) { return x && typeof x === 'object'; }).map(shuaNormAttempt).filter(function (a) {
+    if (!a.questionId && !a.stem) return false;
+    const k = shuaAttemptKey(a); if (seen[k]) return false; seen[k] = 1; return true;
+  }).slice(-20000);
+  seen.k = {};
+  out.wrongBook = (Array.isArray(raw.wrongBook) ? raw.wrongBook : []).filter(function (x) { return x && typeof x === 'object'; }).map(shuaNormWrongBook).filter(function (w) {
+    if (!w.questionId && !w.stem) return false;
+    const k = shuaWrongKey(w) + '|' + w.bankName; if (seen.k[k]) return false; seen.k[k] = 1; return true;
+  }).slice(-5000);
+  seen.k = {};
+  out.favorites = (Array.isArray(raw.favorites) ? raw.favorites : []).filter(function (x) { return x && typeof x === 'object'; }).map(shuaNormFavorite).filter(function (f) {
+    const k = shuaFavoriteKey(f); if (seen.k[k]) return false; seen.k[k] = 1; return true;
+  }).slice(-5000);
+  seen.k = {};
+  out.kills = (Array.isArray(raw.kills) ? raw.kills : []).filter(function (x) { return x && typeof x === 'object'; }).map(shuaNormKill).filter(function (f) {
+    const k = shuaFavoriteKey(f); if (seen.k[k]) return false; seen.k[k] = 1; return true;
+  }).slice(-5000);
+  const durMap = {};
+  (Array.isArray(raw.studyDurations) ? raw.studyDurations : []).map(shuaNormDuration).forEach(function (d) {
+    if (!d.dayKey) return;
+    const e = durMap[d.dayKey];
+    if (!e || d.updatedAt >= e.updatedAt || (d.updatedAt === e.updatedAt && d.durationMs > e.durationMs)) durMap[d.dayKey] = d;
+  });
+  out.studyDurations = Object.keys(durMap).map(function (k) { return durMap[k]; }).sort(function (a, b) { return a.dayKey < b.dayKey ? -1 : a.dayKey > b.dayKey ? 1 : 0; });
+  seen.k = {};
+  out.pomodoroSessions = (Array.isArray(raw.pomodoroSessions) ? raw.pomodoroSessions : []).map(shuaNormPomodoro).filter(function (p) {
+    const k = shuaPomodoroKey(p); if (seen.k[k]) return false; seen.k[k] = 1; return true;
+  }).slice(-5000);
+  return out;
+}
+function shuaLearningData(l) {
+  const g = l && typeof l === 'object' ? l : (state.shuaLearning || shuaDefaultLearning());
+  return {
+    schema: String(g.schema || ''), exportedAt: String(g.exportedAt || ''), exportedAtText: String(g.exportedAtText || ''),
+    importedAt: shuaNum(g.importedAt, 0),
+    attempts: (Array.isArray(g.attempts) ? g.attempts : []).slice(-20000).map(shuaNormAttempt),
+    wrongBook: (Array.isArray(g.wrongBook) ? g.wrongBook : []).slice(-5000).map(shuaNormWrongBook),
+    favorites: (Array.isArray(g.favorites) ? g.favorites : []).slice(-5000).map(shuaNormFavorite),
+    kills: (Array.isArray(g.kills) ? g.kills : []).slice(-5000).map(shuaNormKill),
+    studyDurations: (Array.isArray(g.studyDurations) ? g.studyDurations : []).slice(-2000).map(shuaNormDuration),
+    pomodoroSessions: (Array.isArray(g.pomodoroSessions) ? g.pomodoroSessions : []).slice(-5000).map(shuaNormPomodoro)
+  };
+}
+function mergeShuaLearning(raw) {
+  const inc = shuaCoerceLearning(raw);
+  const cur = shuaCoerceLearning(state.shuaLearning || {});
+  const out = shuaDefaultLearning();
+  out.schema = inc.schema || cur.schema; out.exportedAt = inc.exportedAt || cur.exportedAt; out.exportedAtText = inc.exportedAtText || cur.exportedAtText; out.importedAt = cur.importedAt || inc.importedAt;
+  /* attempts：同一作答去重，按时间升序 */
+  const amap = {}, order = [];
+  function addAtt(a) { const k = shuaAttemptKey(a); if (!amap[k]) { amap[k] = a; order.push(k); } }
+  cur.attempts.forEach(addAtt); inc.attempts.forEach(addAtt);
+  out.attempts = order.map(function (k) { return amap[k]; }).sort(function (a, b) { return a.answeredAt - b.answeredAt; }).slice(-20000);
+  /* wrongBook：同题合并，较新的 lastWrongAt 胜出，wrongCount 取较大值 */
+  const wmap = {};
+  cur.wrongBook.forEach(function (w) { wmap[shuaWrongKey(w) + '|' + w.bankName] = w; });
+  inc.wrongBook.forEach(function (w) {
+    const k = shuaWrongKey(w) + '|' + w.bankName;
+    const e = wmap[k];
+    if (!e) { wmap[k] = w; return; }
+    const newer = (w.lastWrongAt || 0) >= (e.lastWrongAt || 0);
+    const m = newer ? Object.assign({}, e, w) : Object.assign({}, w, e);
+    m.wrongCount = Math.max(e.wrongCount || 0, w.wrongCount || 0);
+    m.stem = m.stem || e.stem || w.stem;
+    wmap[k] = m;
+  });
+  out.wrongBook = Object.keys(wmap).map(function (k) { return wmap[k]; }).slice(-5000);
+  /* favorites / kills */
+  const fmap = {};
+  cur.favorites.concat(inc.favorites).forEach(function (f) { const k = shuaFavoriteKey(f); if (!fmap[k] || (f.createdAt || 0) < (fmap[k].createdAt || 0)) fmap[k] = f; });
+  out.favorites = Object.keys(fmap).map(function (k) { return fmap[k]; }).slice(-5000);
+  const kmap = {};
+  cur.kills.concat(inc.kills).forEach(function (f) { const k = shuaFavoriteKey(f); if (!kmap[k] || (f.killedAt || 0) < (kmap[k].killedAt || 0)) kmap[k] = f; });
+  out.kills = Object.keys(kmap).map(function (k) { return kmap[k]; }).slice(-5000);
+  /* studyDurations：按天保留较新记录 */
+  const dmap = {};
+  cur.studyDurations.concat(inc.studyDurations).forEach(function (d) {
+    if (!d.dayKey) return; const e = dmap[d.dayKey];
+    if (!e || d.updatedAt >= e.updatedAt || (d.updatedAt === e.updatedAt && d.durationMs > e.durationMs)) dmap[d.dayKey] = d;
+  });
+  out.studyDurations = Object.keys(dmap).map(function (k) { return dmap[k]; }).sort(function (a, b) { return a.dayKey < b.dayKey ? -1 : a.dayKey > b.dayKey ? 1 : 0; });
+  const pmap = {};
+  cur.pomodoroSessions.concat(inc.pomodoroSessions).forEach(function (p) { const k = shuaPomodoroKey(p); if (!pmap[k]) pmap[k] = p; });
+  out.pomodoroSessions = Object.keys(pmap).map(function (k) { return pmap[k]; }).slice(-5000);
+  state.shuaLearning = out;
+  return out;
+}
+function shuaRecordBankMatch(bank, rec) {
+  if (!bank || !rec) return false;
+  const bid = String(rec.bankId != null ? rec.bankId : ''), bn = String(rec.bankName || '').trim(), sha = String(rec.bankSha256 || '');
+  if (sha && String(bank.sha256 || '') === sha) return true;
+  if (bid && (String(bank.shuaId || '') === bid || String(bank.id || '') === bid)) return true;
+  if (bn && (bank.name === bn || String(bank.sourceFileName || '') === bn || shuaStripExt(bank.sourceFileName || '') === bn)) return true;
+  return false;
+}
+function shuaFindBankForRecord(rec, create, subjectHint) {
+  const banks = state.shuabanks || (state.shuabanks = []);
+  let b = banks.find(function (x) { return shuaRecordBankMatch(x, rec); });
+  if (b || !create) return b || null;
+  const bid = String((rec && rec.bankId) != null ? rec.bankId : '');
+  const bn = String((rec && rec.bankName) || '').trim();
+  b = banks.find(function (x) {
+    if (bid && (String(x.shuaId || '') === bid || String(x.id || '') === bid)) return true;
+    return bn && x.name === bn;
+  });
+  if (b) return b;
+  b = {
+    id: 'shua_rec_' + shuaHashStr(bid || bn || 'records'),
+    shuaId: bid, sha256: String((rec && rec.bankSha256) || ''), virtual: true,
+    name: (bn || ('刷了个题学习记录' + (bid ? ' #' + bid : ''))).slice(0, 80),
+    sourceFileName: '', subject: subjectHint || shuaDefaultSubject(), addedAt: Date.now(), questions: []
+  };
+  banks.push(b);
+  return b;
+}
+function shuaEnsureQuestion(bank, rec, create) {
+  if (!bank) return null;
+  bank.questions = Array.isArray(bank.questions) ? bank.questions : (bank.questions = []);
+  const qid = String(rec && rec.questionId != null ? rec.questionId : '');
+  let q = qid ? bank.questions.find(function (x) { return String(x.id) === qid; }) : null;
+  if (!q && rec && rec.stem) {
+    const ns = shuaNormText(rec.stem);
+    if (ns) q = bank.questions.find(function (x) { return shuaNormText(x.stem) === ns; });
+  }
+  if (!q && create) {
+    q = {
+      id: qid || ('sq' + bank.questions.length + '_' + shuaHashStr(rec && rec.stem)),
+      chapter: '', type: 'SINGLE', subtype: '',
+      stem: String((rec && rec.stem) || '（题干未包含在导入数据中）'), sharedStem: '', sharedOptions: [], options: [],
+      answer: '', analysis: '', sourcePage: 0,
+      done: false, wrong: false, wrongEver: false, attempts: 0, lastAnswer: '', lastCorrect: false, lastAt: 0,
+      wrongCount: 0, mastered: false, flagged: false, rebrushFailed: false, lastWrongAt: 0,
+      favorite: false, favoriteAt: 0, killed: false, killedAt: 0
+    };
+    bank.questions.push(q);
+  }
+  return q || null;
+}
+function applyShuaLearningToBanks(subjectHint) {
+  const L = shuaLearningData();
+  const qRefs = {}, qCounts = {}, qLast = {};
+  L.attempts.forEach(function (a) {
+    const b = shuaFindBankForRecord(a, false);
+    if (!b) return;
+    const q = shuaEnsureQuestion(b, a, false);
+    if (!q) return;
+    const k = b.id + '|' + q.id;
+    qRefs[k] = q; qCounts[k] = (qCounts[k] || 0) + 1;
+    if (!qLast[k] || (a.answeredAt || 0) >= (qLast[k].answeredAt || 0)) qLast[k] = a;
+  });
+  Object.keys(qCounts).forEach(function (k) {
+    const q = qRefs[k], a = qLast[k];
+    q.attempts = qCounts[k];
+    if (a) {
+      q.lastAnswer = String(a.userAnswer || ''); q.lastCorrect = !!a.correct; q.lastAt = Number(a.answeredAt) || 0;
+      if (a.correctKnown !== false && a.correct) q.done = true;
+      else if (a.correctKnown !== false && !a.correct) q.wrongEver = true;
+    }
+  });
+  L.wrongBook.forEach(function (w) {
+    const b = shuaFindBankForRecord(w, true, subjectHint || shuaDefaultSubject());
+    const q = shuaEnsureQuestion(b, w, true);
+    if (!q) return;
+    q.wrongCount = Math.max(Number(q.wrongCount) || 0, Number(w.wrongCount) || 0);
+    q.mastered = !!w.mastered; q.wrong = !w.mastered; q.wrongEver = true;
+    q.flagged = !!w.flagged; q.rebrushFailed = !!w.rebrushFailed;
+    q.lastWrongAt = Math.max(Number(q.lastWrongAt) || 0, Number(w.lastWrongAt) || 0);
+    if (w.mastered) q.done = true;
+  });
+  L.favorites.forEach(function (f) {
+    const b = shuaFindBankForRecord(f, true, subjectHint || shuaDefaultSubject());
+    const q = shuaEnsureQuestion(b, f, true);
+    if (!q) return;
+    q.favorite = true; q.favoriteAt = Math.min(Number(q.favoriteAt) || Number(f.createdAt) || 0, Number(f.createdAt) || Number(q.favoriteAt) || 0) || Number(f.createdAt) || 0;
+    if (!q.favoriteAt) q.favoriteAt = Number(f.createdAt) || 0;
+  });
+  L.kills.forEach(function (f) {
+    const b = shuaFindBankForRecord(f, true, subjectHint || shuaDefaultSubject());
+    const q = shuaEnsureQuestion(b, f, true);
+    if (!q) return;
+    q.killed = true; q.killedAt = Math.max(Number(q.killedAt) || 0, Number(f.killedAt) || 0);
+  });
+}
+function shuaClearLearningForBank(bank) {
+  if (!bank) return;
+  const L = state.shuaLearning || (state.shuaLearning = shuaDefaultLearning());
+  function match(rec) { return shuaRecordBankMatch(bank, rec) || (!rec.bankId && rec.bankName === bank.name); }
+  L.attempts = (L.attempts || []).filter(function (a) { return !match(a); });
+  L.wrongBook = (L.wrongBook || []).filter(function (w) { return !match(w); });
+  L.favorites = (L.favorites || []).filter(function (f) { return !match(f); });
+  L.kills = (L.kills || []).filter(function (f) { return !match(f); });
+}
+function shuaStatsSummary() {
+  const L = state.shuaLearning || shuaDefaultLearning();
+  const attempts = Array.isArray(L.attempts) ? L.attempts : [];
+  const today = todayStr();
+  let todayCount = 0, todayKnown = 0, todayCorrect = 0, knownCount = 0, correctCount = 0;
+  const heatCounts = {}, bankMap = {};
+  attempts.forEach(function (a) {
+    const day = a.answeredAt ? ymdOf(new Date(a.answeredAt)) : '';
+    if (day) heatCounts[day] = (heatCounts[day] || 0) + 1;
+    if (day === today) { todayCount++; if (a.correctKnown !== false) { todayKnown++; if (a.correct) todayCorrect++; } }
+    if (a.correctKnown !== false) { knownCount++; if (a.correct) correctCount++; }
+    const key = String(a.bankId || a.bankName || '未知题库');
+    const bank = state.shuabanks && state.shuabanks.find(function (b) { return shuaRecordBankMatch(b, a); });
+    const name = (bank && bank.name) || a.bankName || (key.indexOf('|') >= 0 ? '已删除题库' : '未知题库');
+    if (!bankMap[key]) bankMap[key] = { name: name, count: 0, known: 0, correct: 0 };
+    bankMap[key].count++;
+    if (a.correctKnown !== false) { bankMap[key].known++; if (a.correct) bankMap[key].correct++; }
+  });
+  const perBank = Object.keys(bankMap).map(function (k) { return bankMap[k]; }).sort(function (a, b) { return b.count - a.count; });
+  const durMap = {};
+  (Array.isArray(L.studyDurations) ? L.studyDurations : []).forEach(function (d) {
+    if (!d || !d.dayKey) return;
+    const e = durMap[d.dayKey];
+    if (!e || (d.updatedAt || 0) >= (e.updatedAt || 0) || (d.durationMs || 0) > (e.durationMs || 0)) durMap[d.dayKey] = d;
+  });
+  let totalDurationMs = 0;
+  Object.keys(durMap).forEach(function (k) { totalDurationMs += Number(durMap[k].durationMs) || 0; });
+  const todayDurationMs = durMap[today] ? Number(durMap[today].durationMs) || 0 : 0;
+  const wb = Array.isArray(L.wrongBook) ? L.wrongBook : [];
+  const unmasteredWb = wb.filter(function (w) { return !w.mastered; }).length;
+  return {
+    todayCount: todayCount, totalCount: attempts.length, todayDurationMs: todayDurationMs, totalDurationMs: totalDurationMs,
+    todayCorrect: todayCorrect, todayKnown: todayKnown, correctCount: correctCount, knownCount: knownCount,
+    rate: knownCount > 0 ? Math.round(correctCount * 100 / knownCount) : 0,
+    perBank: perBank, heatCounts: heatCounts,
+    wrongTotal: wb.length, wrongUnmastered: unmasteredWb, wrongMastered: wb.length - unmasteredWb,
+    flaggedCount: wb.filter(function (w) { return !!w.flagged && !w.mastered; }).length,
+    favoriteCount: (L.favorites || []).length, killCount: (L.kills || []).length,
+    importedAt: Number(L.importedAt) || 0
+  };
+}
+function shuaMinText(ms) {
+  ms = Math.max(0, Number(ms) || 0);
+  if (ms <= 0) return '0';
+  return String(Math.max(1, Math.round((ms + 30000) / 60000)));
+}
+function shuaTodayWrongItems() {
+  const today = todayStr(), seen = {}, out = [];
+  const attempts = (state.shuaLearning && state.shuaLearning.attempts) || [];
+  attempts.forEach(function (a) {
+    if (a.correctKnown === false || a.correct) return;
+    const day = a.answeredAt ? ymdOf(new Date(a.answeredAt)) : '';
+    if (day !== today) return;
+    const k = String(a.bankId) + '|' + String(a.questionId);
+    if (seen[k]) return; seen[k] = 1;
+    out.push({ questionId: a.questionId, bankId: a.bankId, bankName: a.bankName, stem: a.stem });
+  });
+  return out;
+}
+function shuaHeatWeeksHtml(counts) {
+  const today = todayStr();
+  const d = parseYMD(today) || new Date();
+  const dow = (d.getDay() + 6) % 7;
+  const start = addDays(today, -dow - 49);
+  const cols = [];
+  for (let w = 0; w < 8; w++) {
+    let col = '<div class="shua-heat-week">';
+    for (let i = 0; i < 7; i++) {
+      const date = addDays(start, w * 7 + i);
+      const c = counts[date] || 0;
+      const bg = date > today ? 'transparent' : (c === 0 ? 'var(--line2)' : (c < 5 ? 'rgba(207,146,36,.3)' : (c < 15 ? 'rgba(207,146,36,.62)' : 'var(--amber)')));
+      col += '<span class="shua-heat-cell" title="' + esc(date + ' 刷了 ' + c + ' 题') + '" style="background:' + bg + ';' + (date > today ? 'opacity:.25' : '') + '"></span>';
+    }
+    cols.push(col + '</div>');
+  }
+  return '<div class="shua-heat" aria-label="近 8 周刷题热力图">' + cols.join('') + '</div>';
+}
 function shuaBankData(b) {
   const bank = b || {};
   return {
     id: String(bank.id || ''), name: String(bank.name || '题库'),
     sourceFileName: String(bank.sourceFileName || ''), subject: String(bank.subject || ''),
     addedAt: Number(bank.addedAt) || 0,
+    shuaId: String(bank.shuaId || ''), sha256: String(bank.sha256 || bank.bankSha256 || ''),
+    virtual: !!bank.virtual,
     questions: (Array.isArray(bank.questions) ? bank.questions : []).map(function (q) {
       return {
         id: String(q.id != null ? q.id : ''), chapter: String(q.chapter || ''),
@@ -3496,7 +3901,11 @@ function shuaBankData(b) {
         sourcePage: Number(q.sourcePage) || 0,
         done: !!q.done, wrong: !!q.wrong, wrongEver: !!q.wrongEver,
         attempts: Number(q.attempts) || 0, lastAnswer: String(q.lastAnswer || ''),
-        lastCorrect: !!q.lastCorrect, lastAt: Number(q.lastAt) || 0
+        lastCorrect: !!q.lastCorrect, lastAt: Number(q.lastAt) || 0,
+        wrongCount: Math.max(0, Number(q.wrongCount) || 0), mastered: !!q.mastered,
+        flagged: !!q.flagged, rebrushFailed: !!q.rebrushFailed, lastWrongAt: Number(q.lastWrongAt) || 0,
+        favorite: !!q.favorite, favoriteAt: Number(q.favoriteAt) || 0,
+        killed: !!q.killed, killedAt: Number(q.killedAt) || 0
       };
     })
   };
@@ -3543,7 +3952,7 @@ function shuaRecsForCourses(courseList) {
   (courseList || []).forEach(function (c) {
     if (!c) return;
     (state.shuabanks || []).forEach(function (b) {
-      if (!b || !Array.isArray(b.questions)) return;
+      if (!b || !Array.isArray(b.questions) || b.virtual) return;
       const hit = b.questions.filter(function (q) { return shuaMatchCourse(q, c, b); });
       if (!hit.length) return;
       const key = b.id + '|' + shuaNormText(c.chapter || '') + '|' + b.subject;
@@ -3587,6 +3996,9 @@ function shuaFilteredQuestions() {
   if (fl === 'wrong') return list.filter(function (q) { return !!q.wrong; });
   if (fl === 'todo') return list.filter(function (q) { return !q.done; });
   if (fl === 'done') return list.filter(function (q) { return !!q.done; });
+  if (fl === 'flagged') return list.filter(function (q) { return !!q.flagged; });
+  if (fl === 'favorite') return list.filter(function (q) { return !!q.favorite; });
+  if (fl === 'killed') return list.filter(function (q) { return !!q.killed; });
   return list;
 }
 function shuaCurrentQuestion() {
@@ -3596,44 +4008,79 @@ function shuaCurrentQuestion() {
   if (state.ui && state.ui.shua) state.ui.shua.idx = idx;
   return list[idx];
 }
-async function parseShuaQbkFile(buffer) {
+async function parseShuaZipEntries(buffer, matchRe) {
   const u8 = new Uint8Array(buffer);
   const dv = new DataView(buffer);
   let eocd = -1;
   for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
     if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
   }
-  if (eocd < 0) throw new Error('不是有效的 .qbk 压缩包');
+  if (eocd < 0) throw new Error('不是有效的压缩包');
   const count = dv.getUint16(eocd + 10, true);
   const cdOff = dv.getUint32(eocd + 16, true);
   const dec = new TextDecoder('utf-8');
-  let p = cdOff, chosen = null;
+  let p = cdOff;
+  const out = {};
   for (let n = 0; n < count; n++) {
-    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    if (p + 46 > u8.length || dv.getUint32(p, true) !== 0x02014b50) break;
     const method = dv.getUint16(p + 10, true);
     const comp = dv.getUint32(p + 20, true);
     const nameLen = dv.getUint16(p + 28, true);
     const extraLen = dv.getUint16(p + 30, true);
     const cmtLen = dv.getUint16(p + 32, true);
     const localOff = dv.getUint32(p + 42, true);
-    const name = dec.decode(u8.slice(p + 46, p + 46 + nameLen));
-    if (/(^|\/)bank\.json$/i.test(name)) { chosen = { method: method, comp: comp, localOff: localOff }; break; }
+    const name = dec.decode(u8.slice(p + 46, p + 46 + nameLen)).replace(/\\/g, '/');
     p += 46 + nameLen + extraLen + cmtLen;
+    if (!name || name.charAt(name.length - 1) === '/') continue;
+    if (matchRe && !matchRe.test(name)) continue;
+    if (localOff + 30 > u8.length || dv.getUint32(localOff, true) !== 0x04034b50) continue;
+    const lnameLen = dv.getUint16(localOff + 26, true);
+    const lextraLen = dv.getUint16(localOff + 28, true);
+    const dataStart = localOff + 30 + lnameLen + lextraLen;
+    const raw = u8.slice(dataStart, dataStart + comp);
+    let bytes;
+    if (method === 0) bytes = raw;
+    else if (method === 8) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('浏览器不支持解压，请使用较新的 Chrome/Edge');
+      const ds = new DecompressionStream('deflate-raw');
+      const stream = new Blob([raw]).stream().pipeThrough(ds);
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    } else throw new Error('不支持的压缩方式（method ' + method + '）');
+    out[name] = bytes;
   }
-  if (!chosen) throw new Error('.qbk 中没有 bank.json');
-  const lnameLen = dv.getUint16(chosen.localOff + 26, true);
-  const lextraLen = dv.getUint16(chosen.localOff + 28, true);
-  const dataStart = chosen.localOff + 30 + lnameLen + lextraLen;
-  const raw = u8.slice(dataStart, dataStart + chosen.comp);
-  let jsonBuf;
-  if (chosen.method === 0) jsonBuf = raw;
-  else if (chosen.method === 8) {
-    if (typeof DecompressionStream === 'undefined') throw new Error('浏览器不支持解压 .qbk，请改用 ShuaLeGeTi 导出的 .json');
-    const ds = new DecompressionStream('deflate-raw');
-    const stream = new Blob([raw]).stream().pipeThrough(ds);
-    jsonBuf = await new Response(stream).arrayBuffer();
-  } else throw new Error('不支持的压缩方式（method ' + chosen.method + '）');
-  return JSON.parse(new TextDecoder('utf-8').decode(jsonBuf));
+  return out;
+}
+async function parseShuaQbkFile(buffer) {
+  const entries = await parseShuaZipEntries(buffer, /(^|\/)bank\.json$/i);
+  const key = Object.keys(entries).find(function (k) { return /(^|\/)bank\.json$/i.test(k); });
+  if (!key) throw new Error('.qbk 中没有 bank.json');
+  return JSON.parse(new TextDecoder('utf-8').decode(entries[key]));
+}
+async function parseShuaArchive(buffer) {
+  const entries = await parseShuaZipEntries(buffer, /\.json$/i);
+  const dec = new TextDecoder('utf-8');
+  let manifest = null, learning = null;
+  const names = Object.keys(entries);
+  if (entries['manifest.json']) {
+    try { manifest = JSON.parse(dec.decode(entries['manifest.json'])); } catch (err) {}
+  }
+  const bankFiles = [];
+  names.forEach(function (n) { if (/^banks\/[^/]+\.json$/i.test(n)) bankFiles.push(n); });
+  if (manifest && Array.isArray(manifest.banks)) {
+    manifest.banks.forEach(function (b) {
+      const f = String((b && b.file) || '').replace(/\\/g, '/');
+      if (f && entries[f] && bankFiles.indexOf(f) < 0) bankFiles.push(f);
+    });
+  }
+  const banks = [];
+  bankFiles.forEach(function (n) {
+    try { banks.push({ obj: JSON.parse(dec.decode(entries[n])), fileName: n }); } catch (err) {}
+  });
+  const lrKey = names.find(function (n) { return /(^|\/)learning-records\.json$/i.test(n); }) || 'learning-records.json';
+  if (lrKey && entries[lrKey]) {
+    try { learning = JSON.parse(dec.decode(entries[lrKey])); } catch (err) {}
+  }
+  return { banks: banks, learning: learning, manifest: manifest };
 }
 function normalizeShuaBank(obj, fileName, subject) {
   if (!obj || typeof obj !== 'object') throw new Error('题库格式为空');
@@ -3655,41 +4102,156 @@ function normalizeShuaBank(obj, fileName, subject) {
       answer: shuaNormAnswer(q.answer != null ? q.answer : (q.originalAnswer != null ? q.originalAnswer : '')),
       analysis: String(q.analysis || ''),
       sourcePage: Number(q.sourcePage) || 0,
-      done: false, wrong: false, wrongEver: false, attempts: 0, lastAnswer: '', lastCorrect: false, lastAt: 0
+      done: !!q.done, wrong: !!q.wrong, wrongEver: !!q.wrongEver, attempts: Number(q.attempts) || 0, lastAnswer: String(q.lastAnswer || ''), lastCorrect: !!q.lastCorrect, lastAt: Number(q.lastAt) || 0,
+      wrongCount: Math.max(0, Number(q.wrongCount) || 0), mastered: !!q.mastered, flagged: !!q.flagged, rebrushFailed: !!q.rebrushFailed, lastWrongAt: Number(q.lastWrongAt) || 0,
+      favorite: !!q.favorite, favoriteAt: Number(q.favoriteAt) || 0, killed: !!q.killed, killedAt: Number(q.killedAt) || 0
     });
   });
   if (!questions.length) throw new Error('题库里没有题目');
+  const rawId = obj.bankId != null ? obj.bankId : (obj.id != null ? obj.id : '');
   return {
     id: uid('shua'), name: String(obj.name || shuaStripExt(fileName) || '题库').slice(0, 80),
-    sourceFileName: String(fileName || ''), subject: subj, addedAt: Date.now(), questions: questions
+    sourceFileName: String(fileName || ''), subject: subj, addedAt: Date.now(),
+    shuaId: String(rawId || ''), sha256: String(obj.sha256 || obj.bankSha256 || ''), virtual: !!obj.virtual,
+    questions: questions
   };
+}
+function upsertShuaBank(bank) {
+  state.shuabanks = Array.isArray(state.shuabanks) ? state.shuabanks : [];
+  const idx = state.shuabanks.findIndex(function (b) {
+    if (!b) return false;
+    if (bank.shuaId && b.shuaId && String(b.shuaId) === String(bank.shuaId)) return true;
+    return b.name === bank.name && (b.sourceFileName === bank.sourceFileName || !b.sourceFileName || !bank.sourceFileName);
+  });
+  if (idx >= 0) {
+    const old = state.shuabanks[idx];
+    bank.id = old.id || bank.id;
+    bank.subject = old.subject || bank.subject;
+    bank.addedAt = old.addedAt || bank.addedAt;
+    state.shuabanks[idx] = bank;
+    return bank;
+  }
+  state.shuabanks.push(bank);
+  return bank;
+}
+function shuaLooksLikeLearning(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (/shualegeti/i.test(String(obj.schema || ''))) return true;
+  return Array.isArray(obj.attempts) || Array.isArray(obj.wrongBook) || Array.isArray(obj.studyDurations) || Array.isArray(obj.favorites);
+}
+function importShuaLearning(raw, subjectHint) {
+  const inc = shuaCoerceLearning(raw);
+  if (!inc.attempts.length && !inc.wrongBook.length && !inc.favorites.length && !inc.kills.length && !inc.studyDurations.length && !inc.pomodoroSessions.length) {
+    throw new Error('学习记录中没有可导入的数据');
+  }
+  mergeShuaLearning(inc);
+  applyShuaLearningToBanks(subjectHint || shuaDefaultSubject());
+  state.shuaLearning.importedAt = Date.now();
+  if (inc.schema) state.shuaLearning.schema = inc.schema;
+  if (inc.exportedAt) state.shuaLearning.exportedAt = inc.exportedAt;
+  if (inc.exportedAtText) state.shuaLearning.exportedAtText = inc.exportedAtText;
+  return inc;
+}
+function shuaRecordAttempt(bank, q, user, ok) {
+  if (!state.shuaLearning) state.shuaLearning = shuaDefaultLearning();
+  const L = state.shuaLearning;
+  L.attempts = Array.isArray(L.attempts) ? L.attempts : [];
+  const rec = {
+    questionId: String(q.id), bankId: String((bank && (bank.shuaId || bank.id)) || ''), bankSha256: String((bank && bank.sha256) || ''),
+    bankName: String((bank && bank.name) || ''), stem: String(q.stem || '').slice(0, 20000),
+    mode: 'PRACTICE', userAnswer: String(user || ''), correct: !!ok, correctKnown: true, selfRated: '', runId: '',
+    durationMs: 0, answeredAt: Date.now()
+  };
+  L.attempts.push(rec);
+  if (L.attempts.length > 20000) L.attempts = L.attempts.slice(-20000);
+}
+function shuaFindWrongEntry(bank, q) {
+  const L = state.shuaLearning || (state.shuaLearning = shuaDefaultLearning());
+  L.wrongBook = Array.isArray(L.wrongBook) ? L.wrongBook : [];
+  const bid = String((bank && (bank.shuaId || bank.id)) || '');
+  const qid = String(q && q.id);
+  return L.wrongBook.find(function (w) { return String(w.questionId) === qid && (String(w.bankId) === bid || (w.bankName && bank && w.bankName === bank.name)); }) || null;
+}
+function shuaMarkWrong(bank, q) {
+  const L = state.shuaLearning || (state.shuaLearning = shuaDefaultLearning());
+  L.wrongBook = Array.isArray(L.wrongBook) ? L.wrongBook : [];
+  let w = shuaFindWrongEntry(bank, q);
+  const now = Date.now();
+  if (!w) {
+    w = {
+      questionId: String(q.id), bankId: String((bank && (bank.shuaId || bank.id)) || ''), bankSha256: String((bank && bank.sha256) || ''),
+      bankName: String((bank && bank.name) || ''), stem: String(q.stem || '').slice(0, 20000),
+      wrongCount: 0, mastered: false, flagged: !!q.flagged, rebrushFailed: !!q.rebrushFailed, lastWrongAt: now
+    };
+    L.wrongBook.push(w);
+  }
+  w.wrongCount = Math.max(0, Number(w.wrongCount) || 0) + 1;
+  w.mastered = false; w.flagged = !!q.flagged || !!w.flagged; w.rebrushFailed = !!q.rebrushFailed || !!w.rebrushFailed; w.lastWrongAt = now;
+  w.stem = w.stem || String(q.stem || '');
+  q.wrong = true; q.wrongEver = true; q.wrongCount = w.wrongCount; q.mastered = false; q.lastWrongAt = w.lastWrongAt;
+  q.flagged = !!w.flagged; q.rebrushFailed = !!w.rebrushFailed;
+  return w;
+}
+function shuaMarkMastered(bank, q) {
+  if (!q) return;
+  q.wrong = false; q.wrongEver = true; q.mastered = true; q.done = true;
+  const w = shuaFindWrongEntry(bank, q);
+  if (w) { w.mastered = true; w.lastWrongAt = w.lastWrongAt || Date.now(); }
+}
+function shuaToggleWrong(bank, q) {
+  if (!q) return;
+  if (q.wrong) shuaMarkMastered(bank, q); else shuaMarkWrong(bank, q);
 }
 async function handleShuaFiles(files, subject) {
   const fs = Array.prototype.slice.call(files || []);
   if (!fs.length) return;
-  let added = [];
+  let addedBanks = 0, importedLearning = 0, errors = 0;
   for (let i = 0; i < fs.length; i++) {
     const f = fs[i];
     try {
-      let obj;
-      if (/\.qbk$/i.test(f.name)) obj = await parseShuaQbkFile(await f.arrayBuffer());
-      else obj = JSON.parse(await f.text());
-      const bank = normalizeShuaBank(obj, f.name, subject);
-      state.shuabanks = Array.isArray(state.shuabanks) ? state.shuabanks : [];
-      state.shuabanks.push(bank);
-      added.push(bank);
+      if (/\.shua$/i.test(f.name)) {
+        const arch = await parseShuaArchive(await f.arrayBuffer());
+        const list = arch.banks || [];
+        list.forEach(function (item) {
+          const bank = normalizeShuaBank(item.obj, item.fileName, subject || shuaDefaultSubject());
+          upsertShuaBank(bank); addedBanks++;
+        });
+        if (arch.learning) { importShuaLearning(arch.learning, subject || shuaDefaultSubject()); importedLearning++; }
+        if (!list.length && !arch.learning) throw new Error('.shua 中没有题库或学习记录');
+      } else if (/\.qbk$/i.test(f.name)) {
+        const obj = await parseShuaQbkFile(await f.arrayBuffer());
+        const bank = normalizeShuaBank(obj, f.name, subject || shuaDefaultSubject());
+        upsertShuaBank(bank); addedBanks++;
+      } else {
+        const obj = JSON.parse(await f.text());
+        if (obj && typeof obj === 'object' && !Array.isArray(obj.questions) && shuaLooksLikeLearning(obj) && !(obj.bank && Array.isArray(obj.bank.questions))) {
+          importShuaLearning(obj, subject || shuaDefaultSubject()); importedLearning++;
+        } else {
+          const bank = normalizeShuaBank(obj, f.name, subject || shuaDefaultSubject());
+          upsertShuaBank(bank); addedBanks++;
+        }
+      }
     } catch (err) {
+      errors++;
       toast('导入失败：' + f.name + '（' + (err && err.message ? err.message : '格式不支持') + '）', 'err');
     }
   }
-  if (added.length) {
-    state.ui.shua.bankId = added[0].id;
-    state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+  if (addedBanks || importedLearning) {
+    if (state.ui && state.ui.shua) {
+      const list = state.shuabanks || [];
+      if (list.length && !list.some(function (b) { return b.id === state.ui.shua.bankId; })) state.ui.shua.bankId = list[0].id;
+      state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+    }
     save(true); render();
-    toast('已导入 ' + added.length + ' 个题库：' + added.map(function (b) { return b.name + '（' + b.questions.length + ' 题）'; }).join('、'), 'ok');
+    const L = state.shuaLearning || shuaDefaultLearning();
+    const parts = [];
+    if (addedBanks) parts.push(addedBanks + ' 个题库');
+    if (importedLearning) parts.push('学习记录（' + (L.attempts || []).length + ' 次作答、' + (L.wrongBook || []).length + ' 条错题）');
+    toast('已导入 ' + parts.join(' + '), errors ? 'warn' : 'ok');
   }
 }
 function submitShuaAnswer() {
+  const bank = shuaCurrentBank();
   const q = shuaCurrentQuestion();
   if (!q) return;
   const sel = Array.isArray(state.ui.shua.selected) ? state.ui.shua.selected.slice() : [];
@@ -3698,29 +4260,87 @@ function submitShuaAnswer() {
   const ok = user !== '' && user === shuaNormAnswer(q.answer);
   q.attempts = (Number(q.attempts) || 0) + 1;
   q.lastAnswer = user; q.lastCorrect = ok; q.lastAt = Date.now();
-  if (ok) { q.done = true; q.wrong = false; }
-  else { q.done = false; q.wrong = true; q.wrongEver = true; }
+  shuaRecordAttempt(bank, q, user, ok);
+  if (ok) {
+    q.done = true; q.wrong = false;
+    const w = shuaFindWrongEntry(bank, q);
+    if (w) { w.mastered = true; q.mastered = true; }
+  } else {
+    q.done = false; q.wrong = true; q.wrongEver = true;
+    shuaMarkWrong(bank, q);
+  }
   state.ui.shua.showAnswer = true;
   state.ui.shua.selected = [];
   save(true); render();
   toast(ok ? '回答正确' : ('回答错误，正确答案：' + (q.answer || '—')), ok ? 'ok' : 'warn');
 }
+function shuaWrongBookCard() {
+  const L = state.shuaLearning || shuaDefaultLearning();
+  const wb = (L.wrongBook || []).slice().sort(function (a, b) {
+    if (!!a.mastered !== !!b.mastered) return a.mastered ? 1 : -1;
+    return (Number(b.lastWrongAt) || 0) - (Number(a.lastWrongAt) || 0);
+  });
+  if (!wb.length) return '';
+  const un = wb.filter(function (w) { return !w.mastered; }).length;
+  const items = wb.slice(0, 12).map(function (w) {
+    const b = shuaFindBankForRecord(w, false);
+    return '<div class="shua-wb-item"><div class="shua-wb-main">' +
+      '<div class="small muted">' + esc(w.bankName || '学习记录') + ' · 错 ' + (Number(w.wrongCount) || 0) + ' 次' +
+      (w.flagged ? ' · <span class="badge amber">重点</span>' : '') + (w.rebrushFailed ? ' · <span class="badge red">重刷失败</span>' : '') +
+      (w.mastered ? ' · <span class="badge green">已掌握</span>' : ' · <span class="badge red">未掌握</span>') + '</div>' +
+      '<div class="shua-wb-stem">' + esc(w.stem || '（题干未包含）') + '</div></div>' +
+      (b ? '<button class="btn sm ghost" data-act="shua-jump" data-bank="' + esc(b.id) + '" data-qid="' + esc(w.questionId) + '" data-flt="all">查看</button>' : '') +
+      '</div>';
+  }).join('');
+  return '<div class="card"><div class="section-title"><h2>错题本（刷了个题数据）</h2><span class="badge red">未掌握 ' + un + '</span><span class="badge green">已掌握 ' + (wb.length - un) + '</span><span class="spacer"></span><span class="small muted">共 ' + wb.length + ' 题</span></div>' +
+    '<div>' + items + '</div>' + (wb.length > 12 ? '<div class="small muted" style="margin-top:6px">仅显示最近 12 条；完整错题可按题库筛选「错题本」查看。</div>' : '') + '</div>';
+}
+function shuaStatsCard() {
+  const s = shuaStatsSummary();
+  const todayWrong = shuaTodayWrongItems();
+  const todayRate = s.todayKnown > 0 ? Math.round(s.todayCorrect * 100 / s.todayKnown) + '%' : '—';
+  const bankRows = s.perBank.map(function (p) {
+    const rate = p.known > 0 ? Math.round(p.correct * 100 / p.known) + '%' : '—';
+    return '<div class="shua-bank-row"><span>' + esc(p.name) + '</span><span class="spacer"></span><span class="small muted">' + p.count + ' 题 · 正确率 ' + rate + '（' + p.correct + '/' + p.known + '）</span></div>';
+  }).join('');
+  const imported = s.importedAt ? ('学习数据导入于 ' + new Date(s.importedAt).toLocaleString()) : '尚未导入刷题学习数据';
+  return '<div class="card"><div class="section-title"><h2>刷题统计（刷了个题）</h2><span class="badge">今日 ' + esc(todayStr()) + '</span><span class="spacer"></span><span class="small muted">' + esc(imported) + '</span></div>' +
+    '<div class="shua-metrics">' +
+      '<div class="shua-metric"><b>' + s.todayCount + '</b><span>今日刷题（题）</span></div>' +
+      '<div class="shua-metric"><b>' + s.totalCount + '</b><span>累计刷题（题）</span></div>' +
+      '<div class="shua-metric"><b>' + shuaMinText(s.todayDurationMs) + '</b><span>今日时长（分钟）</span></div>' +
+      '<div class="shua-metric"><b>' + shuaMinText(s.totalDurationMs) + '</b><span>累计时长（分钟）</span></div>' +
+    '</div>' +
+    '<div class="shua-stats"><span class="badge blue">正确率 ' + (s.knownCount ? s.rate + '%' : '—') + '</span><span class="small muted">' + s.correctCount + ' / ' + s.knownCount + ' 次作答</span>' +
+      '<span class="badge">今日正确率 ' + todayRate + '</span>' +
+      '<span class="badge red">未掌握错题 ' + s.wrongUnmastered + '</span>' +
+      '<span class="badge green">已掌握错题 ' + s.wrongMastered + '</span>' +
+      '<span class="badge amber">重点 ' + s.flaggedCount + '</span>' +
+      '<span class="badge">收藏 ' + s.favoriteCount + '</span>' +
+      '<span class="badge">斩题 ' + s.killCount + '</span></div>' +
+    '<div class="small muted" style="margin-top:8px">刷题热力图（近 8 周，颜色越深题数越多）</div>' + shuaHeatWeeksHtml(s.heatCounts || {}) +
+    '<div class="small muted" style="margin-top:4px">今日错题：' + todayWrong.length + ' 题' + (todayWrong.length ? ('（' + todayWrong.slice(0, 4).map(function (w) { return esc((w.stem || '').slice(0, 24)) + ((w.stem || '').length > 24 ? '…' : ''); }).join('；') + (todayWrong.length > 4 ? ' 等' : '') + '）') : '') + '</div>' +
+    (bankRows ? '<div style="margin-top:10px"><div class="small muted" style="margin-bottom:2px">各题库统计</div>' + bankRows + '</div>' : '') +
+    '<div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm ghost" data-act="tab" data-tab="plan">看学习安排对照 →</button></div></div>';
+}
 function viewShuaExercise() {
   const banks = state.shuabanks || [];
-  const defSubj = (state.subjects && state.subjects[2] && state.subjects[2].name) || '刑法';
+  const defSubj = shuaDefaultSubject();
   const head = '<div class="card"><div class="section-title"><h2>习题（刷了个题题库）</h2>' +
       '<span class="badge">' + banks.length + ' 个题库</span><span class="spacer"></span>' +
       '<label class="row small muted" style="gap:6px">导入科目<select id="shuaSubject" style="max-width:150px">' + subjectOptions(defSubj) + '</select></label>' +
-      '<label class="btn primary" style="cursor:pointer">导入题库（.json / .qbk）<input type="file" id="shuaFile" accept=".json,.qbk,application/json" multiple style="display:none"></label>' +
+      '<label class="btn primary" style="cursor:pointer">导入题库 / 学习数据（.json / .qbk / .shua）<input type="file" id="shuaFile" accept=".json,.qbk,.shua,application/json,application/zip" multiple style="display:none"></label>' +
     '</div>' +
-    '<p class="help">兼容开源的 ShuaLeGeTi（刷了个题）导出题库：JSON 题库文件或 .qbk 题库包。导入后可在这里刷题（选择答案、自动判分、看解析、错题本），并按「科目 + 章节」自动出现在「学习安排对照」的习题栏。</p>' +
+    '<p class="help">兼容开源的 ShuaLeGeTi（刷了个题）导出文件：题库 JSON / .qbk，以及 .shua 全量备份或单独的 learning-records.json 学习记录。导入后错题本、刷题统计（题数、时长、正确率、各题库、热力图）会显示在下方，并按「科目 + 章节」自动出现在「学习安排对照」的习题栏。</p>' +
     (banks.length ? '<div class="shua-bar"><span class="small muted">当前题库：</span><select id="shuaBankSel">' + banks.map(function (b) {
       return '<option value="' + esc(b.id) + '"' + (state.ui.shua.bankId === b.id ? ' selected' : '') + '>' + esc(b.name) + '（' + (b.questions || []).length + ' 题）</option>';
     }).join('') + '</select><span class="small muted">题库归属科目</span><select id="shuaBankSubj" data-shua-subject="' + esc((shuaCurrentBank() || {}).id || '') + '">' + subjectOptions((shuaCurrentBank() || {}).subject || defSubj) + '</select>' +
       '<button class="btn sm ghost" data-act="shua-reset">重置本库进度</button><button class="btn sm danger" data-act="shua-del">删除本库</button></div>' : '') +
     '</div>';
+  const stats = shuaStatsCard();
+  const wbCard = shuaWrongBookCard();
   if (!banks.length) {
-    return head + '<div class="card"><div class="empty"><span class="em">📚</span><h3>还没有导入题库</h3><p>从 ShuaLeGeTi 导出题库（.json 或 .qbk），在上方选择科目后点「导入题库」。</p></div></div>';
+    return head + stats + wbCard + '<div class="card"><div class="empty"><span class="em">📚</span><h3>还没有导入题库</h3><p>从 ShuaLeGeTi 导出题库（.json / .qbk）或 .shua 备份（含错题本与学习统计），在上方选择科目后点「导入题库 / 学习数据」。</p></div></div>';
   }
   const b = shuaCurrentBank();
   const all = b.questions || [];
@@ -3729,16 +4349,16 @@ function viewShuaExercise() {
   const list = shuaFilteredQuestions();
   const q = shuaCurrentQuestion();
   const fl = state.ui.shua.filter || 'all';
-  const stats = '<div class="card"><div class="shua-stats"><span class="badge">' + all.length + ' 题</span>' +
+  const bankStats = '<div class="card"><div class="shua-stats"><span class="badge">' + all.length + ' 题</span>' +
     '<span class="badge green">已掌握 ' + doneN + '</span><span class="badge red">错题 ' + wrongN + '</span>' +
-    '<span class="small muted">正确率 ' + (all.length ? Math.round(doneN * 100 / all.length) : 0) + '%</span>' +
+    '<span class="small muted">掌握率 ' + (all.length ? Math.round(doneN * 100 / all.length) : 0) + '%</span>' +
     '<span class="spacer"></span><select data-shua-filter>' +
-      [['all', '全部'], ['todo', '未掌握'], ['done', '已掌握'], ['wrong', '错题本']].map(function (x) {
+      [['all', '全部'], ['todo', '未掌握'], ['done', '已掌握'], ['wrong', '错题本'], ['flagged', '重点错题'], ['favorite', '收藏'], ['killed', '斩题墙']].map(function (x) {
         return '<option value="' + x[0] + '"' + (fl === x[0] ? ' selected' : '') + '>' + x[1] + '</option>';
       }).join('') + '</select></div>' +
     '<div class="bar thin"><i style="width:' + (all.length ? Math.round(doneN * 100 / all.length) : 0) + '%"></i></div>' +
     '<div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm ghost" data-act="tab" data-tab="plan">看学习安排对照 →</button></div></div>';
-  if (!list.length) return head + stats + '<div class="card"><div class="empty"><p>当前筛选下没有题目。</p></div></div>';
+  if (!list.length) return head + stats + bankStats + wbCard + '<div class="card"><div class="empty"><p>当前筛选下没有题目。</p></div></div>';
   const opts = (q.options && q.options.length ? q.options : (q.sharedOptions || []));
   const sel = Array.isArray(state.ui.shua.selected) ? state.ui.shua.selected : [];
   const optHtml = opts.map(function (o) {
@@ -3747,31 +4367,36 @@ function viewShuaExercise() {
   }).join('');
   const fb = (state.ui.shua.showAnswer || q.lastAt)
     ? '<div class="shua-fb ' + (q.lastCorrect ? 'ok' : (q.lastAt ? 'bad' : 'info')) + '">' +
-        (q.lastAt ? ('上次作答：<b>' + esc(q.lastAnswer || '—') + '</b> · ' + (q.lastCorrect ? '正确' : '错误') + '<br>') : '') +
+        (q.lastAt ? ('上次作答：<b>' + esc(q.lastAnswer || '—') + '</b> · ' + (q.lastCorrect ? '正确' : '错误') + (q.attempts > 1 ? ('（累计 ' + q.attempts + ' 次）') : '') + '<br>') : '') +
         '正确答案：<b>' + esc(q.answer || '（无）') + '</b>' +
         (q.analysis ? '<br>解析：' + esc(q.analysis) : '') +
       '</div>' : '';
+  const qBadges = (q.wrongCount ? '<span class="badge red">错 ' + q.wrongCount + ' 次</span>' : '') +
+    (q.flagged ? '<span class="badge amber">重点</span>' : '') +
+    (q.rebrushFailed ? '<span class="badge red">重刷失败</span>' : '') +
+    (q.favorite ? '<span class="badge blue">收藏</span>' : '') +
+    (q.killed ? '<span class="badge green">斩题</span>' : '');
   const body = '<div class="card"><div class="shua-qmeta">' +
       '<span class="badge blue">' + esc(b.name) + '</span>' +
       (q.chapter ? '<span class="chip">' + esc(q.chapter) + '</span>' : '') +
       (q.type ? '<span class="badge">' + esc(q.type) + '</span>' : '') +
       (q.sourcePage ? '<span class="small muted">P' + q.sourcePage + '</span>' : '') +
-      (q.done ? '<span class="badge green">已掌握</span>' : '') + (q.wrong ? '<span class="badge red">错题</span>' : '') +
+      (q.done ? '<span class="badge green">已掌握</span>' : '') + (q.wrong ? '<span class="badge red">错题</span>' : '') + qBadges +
       '<span class="spacer"></span><span class="small muted">第 ' + ((Number(state.ui.shua.idx) || 0) + 1) + ' / ' + list.length + ' 题</span></div>' +
     (q.sharedStem ? '<div class="shua-stem">' + esc(q.sharedStem) + '</div>' : '') +
     '<div class="shua-stem">' + esc(q.stem || '') + '</div>' +
-    (opts.length ? '<div class="shua-options">' + optHtml + '</div>' : '<div class="small muted">本题无选项，请先查看答案。</div>') +
+    (opts.length ? '<div class="shua-options">' + optHtml + '</div>' : '<div class="small muted">本题没有选项（可能来自学习记录导入的错题/统计）。</div>') +
     (shuaIsMulti(q) ? '<div class="small muted">多选题：可点选多个选项</div>' : '') +
     fb +
     '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">' +
-      '<button class="btn primary" data-act="shua-submit"' + (opts.length ? '' : ' disabled') + '>提交答案</button>' +
+      '<button class="btn primary" data-act="shua-submit"' + (opts.length && q.answer ? '' : ' disabled') + '>提交答案</button>' +
       '<button class="btn ghost" data-act="shua-show">' + (state.ui.shua.showAnswer ? '隐藏答案' : '显示答案') + '</button>' +
-      '<button class="btn ghost" data-act="shua-wrong">' + (q.wrong ? '移出错题本' : '标记错题') + '</button>' +
+      '<button class="btn ghost" data-act="shua-wrong">' + (q.wrong ? '标记已掌握' : '标记错题') + '</button>' +
       '<span class="spacer"></span>' +
       '<button class="btn ghost" data-act="shua-prev"' + ((Number(state.ui.shua.idx) || 0) <= 0 ? ' disabled' : '') + '>上一题</button>' +
       '<button class="btn ghost" data-act="shua-next"' + ((Number(state.ui.shua.idx) || 0) >= list.length - 1 ? ' disabled' : '') + '>下一题</button>' +
     '</div></div>';
-  return head + stats + body;
+  return head + stats + bankStats + wbCard + body;
 }
 
 function renderNav() {
@@ -6564,19 +7189,32 @@ document.addEventListener('click', function (e) {
       break;
     }
     case 'shua-wrong': {
+      const b = shuaCurrentBank();
       const q = shuaCurrentQuestion();
       if (!q) break;
-      q.wrong = !q.wrong;
-      if (q.wrong) q.wrongEver = true;
+      shuaToggleWrong(b, q);
       save(true); render();
-      toast(q.wrong ? '已加入错题本' : '已移出错题本', q.wrong ? 'warn' : 'ok');
+      toast(q.wrong ? '已加入错题本' : '已标记已掌握', q.wrong ? 'warn' : 'ok');
+      break;
+    }
+    case 'shua-jump': {
+      const bid = el.dataset.bank || '';
+      const qid = String(el.dataset.qid || '');
+      const flt = ['all', 'wrong', 'todo', 'done', 'flagged', 'favorite', 'killed'].indexOf(String(el.dataset.flt || 'all')) >= 0 ? String(el.dataset.flt) : 'all';
+      if (bid) state.ui.shua.bankId = bid;
+      state.ui.shua.filter = flt; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
+      const list = shuaFilteredQuestions();
+      const at = list.findIndex(function (q) { return String(q.id) === qid; });
+      state.ui.shua.idx = at >= 0 ? at : 0;
+      save(); render();
       break;
     }
     case 'shua-reset': {
       const b = shuaCurrentBank();
       if (!b) break;
       if (!window.confirm('重置「' + b.name + '」的所有做题进度？')) break;
-      (b.questions || []).forEach(function (q) { q.done = false; q.wrong = false; q.wrongEver = false; q.attempts = 0; q.lastAnswer = ''; q.lastCorrect = false; q.lastAt = 0; });
+      shuaClearLearningForBank(b);
+      (b.questions || []).forEach(function (q) { q.done = false; q.wrong = false; q.wrongEver = false; q.attempts = 0; q.lastAnswer = ''; q.lastCorrect = false; q.lastAt = 0; q.wrongCount = 0; q.mastered = false; q.flagged = false; q.rebrushFailed = false; q.lastWrongAt = 0; q.favorite = false; q.favoriteAt = 0; q.killed = false; q.killedAt = 0; });
       state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
       save(true); render(); toast('已重置题库进度', 'ok');
       break;
@@ -7219,7 +7857,7 @@ document.addEventListener('input', function (e) {
 document.addEventListener('change', function (e) {
   const sf = e.target.closest ? e.target.closest('[data-shua-filter]') : null;
   if (sf) {
-    const fl = ['all', 'wrong', 'todo', 'done'].indexOf(String(sf.value || '')) >= 0 ? String(sf.value) : 'all';
+    const fl = ['all', 'wrong', 'todo', 'done', 'flagged', 'favorite', 'killed'].indexOf(String(sf.value || '')) >= 0 ? String(sf.value) : 'all';
     state.ui.shua.filter = fl; state.ui.shua.idx = 0; state.ui.shua.selected = []; state.ui.shua.showAnswer = false;
     save(); render();
     return;
